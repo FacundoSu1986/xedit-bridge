@@ -196,6 +196,47 @@ class Persistence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no proposals"):
             proposal.load(self.cfg)
 
+    def test_repropose_no_pierde_la_aprobacion(self):
+        first = proposal.build(
+            "Skyrim.esm:00012EB7", conflict_report(), [{"path": DAMAGE, "value": "15"}]
+        )
+        proposal.save(self.cfg, first)
+        proposal.approve(self.cfg, proposal.load(self.cfg, first["proposal_id"]))
+        # Same choices again (as `propose --persist` would): must not reset
+        # the stored approval back to draft.
+        again = proposal.build(
+            "Skyrim.esm:00012EB7", conflict_report(), [{"path": DAMAGE, "value": "15"}]
+        )
+        proposal.save(self.cfg, again)
+        stored = proposal.load(self.cfg, again["proposal_id"])
+        self.assertEqual(stored["status"], "approved")
+        self.assertIsNotNone(stored["approved_at"])
+        self.assertEqual(again["status"], "approved")
+        self.assertEqual(again["approved_at"], stored["approved_at"])
+
+    def test_save_rechaza_archivo_alterado(self):
+        built = proposal.build(
+            "Skyrim.esm:00012EB7", conflict_report(), [{"path": DAMAGE, "value": "15"}]
+        )
+        path = proposal.save(self.cfg, built)
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        payload["decisions"][0]["chosen_value"] = "99"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        retry = proposal.build(
+            "Skyrim.esm:00012EB7", conflict_report(), [{"path": DAMAGE, "value": "15"}]
+        )
+        with self.assertRaisesRegex(ValueError, "altered or malformed"):
+            proposal.save(self.cfg, retry)
+
+    def test_load_rechaza_malformado(self):
+        built = proposal.build(
+            "Skyrim.esm:00012EB7", conflict_report(), [{"path": DAMAGE, "value": "15"}]
+        )
+        path = proposal.save(self.cfg, built)
+        path.write_text(json.dumps({"proposal_id": built["proposal_id"]}), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "malformed"):
+            proposal.load(self.cfg, built["proposal_id"])
+
 
 class OpsPropose(unittest.TestCase):
     def setUp(self):
@@ -236,6 +277,22 @@ class OpsPropose(unittest.TestCase):
             result = self.api.propose("X.esp:1", [f"{DAMAGE}=15"], persist=True)
         self.assertFalse(result.ok)
         self.assertEqual(result.error, "boom")
+
+    def test_rechazo_tras_el_motor_conserva_telemetria(self):
+        # The chain must be read to validate the value/signature, so a build
+        # rejection still carries the engine run's duration and session.
+        engine_run = RunResult(
+            True,
+            data=conflict_report(),
+            duration=3.5,
+            session=Path("runs/abc123"),
+        )
+        with patch.object(self.api, "conflict", return_value=engine_run):
+            result = self.api.propose("Skyrim.esm:00012EB7", [f"{DAMAGE}=999"])
+        self.assertFalse(result.ok)
+        self.assertIn("does not appear", result.error)
+        self.assertEqual(result.duration, 3.5)
+        self.assertEqual(result.session, Path("runs/abc123"))
 
     def test_aprobar_desde_consola(self):
         report = conflict_report()

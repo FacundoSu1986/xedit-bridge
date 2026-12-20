@@ -387,7 +387,14 @@ class Ops:
             if persist:
                 built["proposal_path"] = str(proposal_mod.save(self.cfg, built))
         except (ValueError, OSError) as exc:
-            return RunResult(ok=False, error=str(exc))
+            # The engine already ran to read the chain; keep its telemetry so
+            # the failure is traceable to a real session on disk.
+            return RunResult(
+                ok=False,
+                error=str(exc),
+                duration=conflict.duration,
+                session=conflict.session,
+            )
         conflict.data = built
         return conflict
 

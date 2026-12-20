@@ -135,7 +135,7 @@ py -3.11 -I -S -B bridge.py proposal --json
 py -3.11 -I -S -B bridge.py proposal --approve --json
 ```
 
-Cada decisión registra snapshot, registro, ruta de campo, plugin de origen, valor anterior (el ganador actual) y valor elegido. Si todas las decisiones coinciden con el ganador, `empty_patch` avisa que el parche sería vacío. `propose` falla antes de tocar el motor si el valor elegido no aparece en ninguna versión de la cadena, o si el campo está fuera del alcance permitido.
+Cada decisión registra snapshot, registro, ruta de campo, plugin de origen, valor anterior (el ganador actual) y valor elegido. Si todas las decisiones coinciden con el ganador, `empty_patch` avisa que el parche sería vacío. `propose` rechaza sin lanzar el motor las elecciones malformadas (sin `=`, valor no numérico, duplicadas o más de dos) y los campos fuera del alcance permitido; para verificar la firma y que el valor aparezca en alguna versión de la cadena, primero corre el reporte de Fase 2 y en caso de rechazo conserva duración y sesión en el resultado.
 
 El borrador vive en `.bridge/<instancia>/proposals/<id>.json`: metadata local, nunca un plugin. La aprobación recalcula el hash y se rechaza si el archivo fue alterado. MCP expone el análisis con `xedit_proposal` en modo lectura (preview sin persistir ni aprobar); aprobar y exportar el parche (Fase 4) son operaciones de la consola local.
 

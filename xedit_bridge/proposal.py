@@ -174,12 +174,34 @@ def build(ident: str, conflict: dict[str, Any], choices: list[dict[str, str]]) -
     return proposal
 
 
-def save(cfg, proposal: dict[str, Any]) -> Path:
-    """Persist a proposal as local metadata (never a plugin file)."""
+def save(cfg, proposal: dict[str, Any], force: bool = False) -> Path:
+    """Persist a proposal as local metadata (never a plugin file).
+
+    Re-saving an identical proposal leaves the stored file untouched — and
+    with it any human approval it already carries. A stored file whose
+    content no longer matches its own hash is rejected instead of being
+    silently overwritten. ``force`` rewrites the file and is only used by
+    :func:`approve` after the hash was revalidated.
+    """
     directory = proposals_dir(cfg)
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{proposal['proposal_id']}.json"
     fsx.physical(path)
+    if path.is_file() and not force:
+        existing = fsx.read(path)
+        try:
+            intact = isinstance(existing, dict) and hash_of(existing) == existing.get("hash")
+        except (KeyError, TypeError):
+            intact = False
+        if not intact:
+            raise ValueError(f"stored proposal was altered or malformed: {path.name}")
+        if existing.get("hash") != proposal.get("hash"):
+            raise ValueError(f"proposal id collision on {path.name}: stored hash differs")
+        # Same proposal: keep the stored state (draft or approved) as-is.
+        for key in ("status", "approved_at", "created_at"):
+            if key in existing:
+                proposal[key] = existing[key]
+        return path
     with path.open("w", encoding="utf-8") as output:
         json.dump(proposal, output, indent=2, ensure_ascii=False)
         output.write("\n")
@@ -205,18 +227,23 @@ def load(cfg, proposal_id: str | None = None) -> dict[str, Any]:
             raise ValueError("no proposals stored yet; run bridge.py propose first")
         path = candidates[0]
     proposal = fsx.read(path)
-    if not isinstance(proposal, dict) or "proposal_id" not in proposal:
+    required = {"proposal_id", "hash", "record", "decisions"}
+    if not isinstance(proposal, dict) or not required.issubset(proposal):
         raise ValueError(f"malformed proposal file: {path.name}")
     return proposal
 
 
 def approve(cfg, proposal: dict[str, Any]) -> dict[str, Any]:
     """Bind human approval to the recomputed hash of the stored proposal."""
-    if hash_of(proposal) != proposal.get("hash"):
+    try:
+        current = hash_of(proposal)
+    except (KeyError, TypeError) as exc:
+        raise ValueError("malformed proposal: cannot recompute its hash") from exc
+    if current != proposal.get("hash"):
         raise ValueError("proposal hash mismatch: the stored file was altered")
     proposal["status"] = "approved"
     proposal["approved_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    save(cfg, proposal)
+    save(cfg, proposal, force=True)
     return proposal
 
 
