@@ -204,6 +204,50 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "xedit_proposal",
+        "description": (
+            "Preview a decision proposal (Fase 3) for one WEAP record: chosen values "
+            "for the allowed numeric fields (DATA - Game Data\\Damage / \\Value) versus "
+            "the current winner, the empty-patch flag, dependencies and the proposal "
+            "hash. Analysis only: nothing is stored, approved or written; approval and "
+            "patch export happen on the local console. Read-only."
+        ),
+        "annotations": _READ,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "timeout": _TIMEOUT,
+                "ident": {
+                    "type": "string",
+                    "description": "Plugin.esp:000804, 8-digit FormID or EditorID",
+                },
+                "choices": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 2,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": {"type": "string"},
+                            "value": {"type": "string"},
+                        },
+                        "required": ["path", "value"],
+                        "additionalProperties": False,
+                    },
+                    "description": "field path + chosen value present in the chain",
+                },
+                "plugin": {"type": "string"},
+                "profile": {"type": "string"},
+                "snapshot_id": {
+                    "type": "string",
+                    "description": "Snapshot id (16 hex); default: last admission/snapshot",
+                },
+            },
+            "required": ["ident", "choices"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 _SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
@@ -444,6 +488,22 @@ class Server:
                     profile=profile,
                     snapshot_id=_str_arg(args, "snapshot_id"),
                     timeout=timeout,
+                ),
+                cfg,
+            )
+        if name == "xedit_proposal":
+            raw_choices = args.get("choices", [])
+            if not isinstance(raw_choices, list) or not raw_choices:
+                raise ValueError("choices must be a non-empty array")
+            return _text_result(
+                ops.propose(
+                    _str_arg(args, "ident") or "",
+                    raw_choices,
+                    plugin=_str_arg(args, "plugin"),
+                    profile=profile,
+                    snapshot_id=_str_arg(args, "snapshot_id"),
+                    timeout=timeout,
+                    persist=False,
                 ),
                 cfg,
             )

@@ -1,8 +1,8 @@
-# xEdit Bridge 1.2.0 · Auditor de Skyrim SE/AE
+# xEdit Bridge 1.3.0 · Auditor de Skyrim SE/AE
 
 Auditá un plugin `.esp`, `.esm` o `.esl` con **Check for Errors de SSEEdit** desde PowerShell o un cliente MCP. El bridge copia el archivo y sus masters a una carpeta privada, ejecuta el motor sobre esas copias y devuelve un informe JSON con los errores, los FormID identificados y la ruta del log.
 
-Dos modos de admisión: la admisión clásica cubre **un plugin con sus dependencias**, y desde la Fase 1 `run_admit.py --snapshot` captura **el load order efectivo completo** (los archivos habilitados en `plugins.txt` resueltos contra MO2 o `Data`) como una fotografía consistente. Con un snapshot podés usar el **inspector de conflictos (Fase 2)**: la cadena de overrides de un registro, el ganador y un diff campo por campo entre versiones —todo en solo lectura.
+Dos modos de admisión: la admisión clásica cubre **un plugin con sus dependencias**, y desde la Fase 1 `run_admit.py --snapshot` captura **el load order efectivo completo** (los archivos habilitados en `plugins.txt` resueltos contra MO2 o `Data`) como una fotografía consistente. Con un snapshot podés usar el **inspector de conflictos (Fase 2)**: la cadena de overrides de un registro, el ganador y un diff campo por campo entre versiones. La **Fase 3** agrega las **propuestas de decisiones**: elegí qué valores conservar (daño y valor de `WEAP`), revisalos y aprobá contra un hash —todo en solo lectura de plugins.
 
 Un resultado limpio significa que SSEEdit completó ese chequeo sin detectar errores en el objetivo. La generación de parches exportables sigue en el [plan de resolución asistida](docs/resolucion-asistida.md) (Fases 3-5).
 
@@ -120,6 +120,25 @@ py -3.11 -I -S -B bridge.py snapshot --json
 
 Los campos se escriben como `Sección\Campo` (p. ej. `DNAM - Data\Damage`); el límite es 32 campos por llamada.
 
+## Preparar decisiones (Fase 3)
+
+Con el conflicto a la vista, armá una **propuesta**: qué valores querés para los campos permitidos (por ahora daño y valor de armas `WEAP`), atados a un snapshot y un registro por un hash SHA-256.
+
+```powershell
+# 1. Elegir (valida contra la cadena real y guarda un borrador local)
+py -3.11 -I -S -B bridge.py propose "MiMod.esp:000804" --choose "DATA - Game Data\Damage=15" --json
+
+# 2. Revisar: decisiones vs ganador, dependencias, hash y estado
+py -3.11 -I -S -B bridge.py proposal --json
+
+# 3. Aprobar: vincula la confirmación humana al hash (operación local)
+py -3.11 -I -S -B bridge.py proposal --approve --json
+```
+
+Cada decisión registra snapshot, registro, ruta de campo, plugin de origen, valor anterior (el ganador actual) y valor elegido. Si todas las decisiones coinciden con el ganador, `empty_patch` avisa que el parche sería vacío. `propose` rechaza sin lanzar el motor las elecciones malformadas (sin `=`, valor no numérico, duplicadas o más de dos) y los campos fuera del alcance permitido; para verificar la firma y que el valor aparezca en alguna versión de la cadena, primero corre el reporte de Fase 2 y en caso de rechazo conserva duración y sesión en el resultado.
+
+El borrador vive en `.bridge/<instancia>/proposals/<id>.json`: metadata local, nunca un plugin. La aprobación recalcula el hash y se rechaza si el archivo fue alterado. MCP expone el análisis con `xedit_proposal` en modo lectura (preview sin persistir ni aprobar); aprobar y exportar el parche (Fase 4) son operaciones de la consola local.
+
 ## Usarlo desde un cliente MCP
 
 Después de `setup`, abrí `codex-mcp.example.toml`. Contiene el comando, argumentos, carpeta de trabajo y entorno de esta instalación. Para un cliente compatible con ese formato, copiá la sección en su configuración y activala con `enabled = true`. Para otro cliente stdio, usá el mismo intérprete y los mismos argumentos. La entrada independiente es `run_mcp.py` y acepta la ruta de `config.json`.
@@ -134,6 +153,7 @@ Después de `setup`, abrí `codex-mcp.example.toml`. Contiene el comando, argume
 | `xedit_conflict` | Cadena de overrides de un registro, ganador y diff campo por campo. |
 | `xedit_conflicts` | Registros de una firma con al menos un override. |
 | `xedit_snapshot` | Inventario del snapshot y orden de carga efectivo. |
+| `xedit_proposal` | Preview de una propuesta de decisiones: valores elegidos vs ganador, `empty_patch` y hash. |
 
 Ejemplo de argumentos para `xedit_check`:
 
@@ -147,9 +167,9 @@ Y para `xedit_conflict` sobre un snapshot:
 {"ident": "MiMod.esp:000804", "profile": "0123456789abcdef", "fields": ["DNAM - Data\\Damage"], "timeout": 80}
 ```
 
-El cliente recibe un bloque de texto JSON. Los datos del plugin aparecen bajo `untrusted_data`. Tratalos como contenido externo. La admisión y la captura de snapshots se ejecutan desde la consola (`run_admit.py`); el servidor ofrece únicamente las ocho consultas de la tabla, todas de solo lectura.
+El cliente recibe un bloque de texto JSON. Los datos del plugin aparecen bajo `untrusted_data`. Tratalos como contenido externo. La admisión y la captura de snapshots se ejecutan desde la consola (`run_admit.py`); el servidor ofrece únicamente las nueve consultas de la tabla, todas de solo lectura.
 
-Las siete herramientas que ejecutan el motor aceptan `timeout` de 5 a 120 segundos. Cada campo tiene un límite de 1024 caracteres y el presupuesto de texto es de 200 000 por respuesta. Si aparece `mcp_response_truncated`, revisá el informe de la sesión local. En un `xedit_check` recortado, `untrusted_data.native_verdict` conserva el resumen del motor para diagnóstico. La entrega incompleta queda marcada como error y bloquea una aprobación automática.
+Las ocho herramientas que ejecutan el motor aceptan `timeout` de 5 a 120 segundos. Cada campo tiene un límite de 1024 caracteres y el presupuesto de texto es de 200 000 por respuesta. Si aparece `mcp_response_truncated`, revisá el informe de la sesión local. En un `xedit_check` recortado, `untrusted_data.native_verdict` conserva el resumen del motor para diagnóstico. La entrega incompleta queda marcada como error y bloquea una aprobación automática.
 
 ## Actualizar y administrar las copias
 
@@ -171,7 +191,7 @@ py -3.11 -I -S -B bridge.py clean --keep-last 10
 py -3.11 -I -S -B bridge.py clean --keep-last 10 --apply
 ```
 
-Agregá `--unused-admissions` a ambos comandos para incluir las copias de plugins reemplazadas. `--keep-last` cuenta sesiones de toda la instalación. La herramienta conserva las admisiones vigentes, las sesiones en uso y las carpetas sin identificación verificable, incluidas las sesiones antiguas sin `owner.json`. Revisá `skipped` y `errors`. Si una retirada parcial falla por un archivo ocupado, cerrá la sesión que lo usa y repetí la vista previa. MCP expone únicamente las ocho consultas de lectura; `bridge.py clean` es un comando local de mantenimiento.
+Agregá `--unused-admissions` a ambos comandos para incluir las copias de plugins reemplazadas. `--keep-last` cuenta sesiones de toda la instalación. La herramienta conserva las admisiones vigentes, las sesiones en uso y las carpetas sin identificación verificable, incluidas las sesiones antiguas sin `owner.json`. Revisá `skipped` y `errors`. Si una retirada parcial falla por un archivo ocupado, cerrá la sesión que lo usa y repetí la vista previa. MCP expone únicamente las nueve consultas de lectura; `bridge.py clean` es un comando local de mantenimiento.
 
 ## Límites y mantenimiento
 

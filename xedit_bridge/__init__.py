@@ -1,6 +1,6 @@
 """xEdit bridge: drive SSEEdit/xEdit head-less from an agent."""
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 from .config import Config, Profile, load  # noqa: F401
 from .ops import Ops  # noqa: F401
