@@ -8,55 +8,35 @@ its OK button, and it can also read the text of any dialog for diagnostics.
 from __future__ import annotations
 
 import ctypes
+import sys
 from ctypes import wintypes
 
-user32 = ctypes.windll.user32
+if sys.platform == "win32":
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetClassNameW.restype = ctypes.c_int
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
+    user32.EnumChildWindows.argtypes = [wintypes.HWND, WNDENUMPROC, wintypes.LPARAM]
+    user32.EnumChildWindows.restype = wintypes.BOOL
+    user32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.GetClientRect.restype = wintypes.BOOL
+    user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+    user32.ClientToScreen.restype = wintypes.BOOL
+    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user32.PostMessageW.restype = wintypes.BOOL
 
-WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 BM_CLICK = 0x00F5
-
-MODULE_SELECT_CLASS = "TfrmModuleSelect"
-ERROR_DIALOG_CLASS = "#32770"  # generic Win32 dialog used by VCL message boxes
 WM_CLOSE = 0x0010
-WM_COMMAND = 0x0111
-IDOK = 1
-
-#: Captions accepted as "confirm", so a localized Windows still works.
-OK_LABELS = {
-    "ok",
-    "aceptar",
-    "aplicar",
-    "continuar",
-    "continue",
-    "yes",
-    "si",
-    "sí",
-    "run",
-    "ejecutar",
-}
-
-
-def _dialog_message(hwnd: int) -> str:
-    parts = []
-    for _ch, ccls, ctext in children(hwnd):
-        if ccls in ("Static", "TLabel") and ctext.strip():
-            parts.append(ctext.strip())
-    return " / ".join(parts) if parts else _text(hwnd)
-
-
-def dismiss_errors(pid: int) -> list[str]:
-    """Close modal error boxes so a failed script does not block for minutes.
-
-    The text is returned so the caller can surface the real cause instead of a
-    generic timeout.
-    """
-    texts: list[str] = []
-    for hwnd, cls, _title in windows(pid):
-        if cls != ERROR_DIALOG_CLASS:
-            continue
-        texts.append(_dialog_message(hwnd))
-        user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
-    return texts
 
 
 def _text(hwnd: int) -> str:
@@ -86,7 +66,8 @@ def windows(pid: int, visible_only: bool = True) -> list[tuple[int, str, str]]:
             found.append((hwnd, _class(hwnd), _text(hwnd)))
         return True
 
-    user32.EnumWindows(WNDENUMPROC(cb), 0)
+    if not user32.EnumWindows(WNDENUMPROC(cb), 0):
+        raise ctypes.WinError(ctypes.get_last_error())
     return found
 
 
@@ -154,26 +135,7 @@ def press_button(hwnd: int, labels: set[str]) -> str | None:
     for ch, ccls, ctext in children(hwnd):
         label = ctext.replace("&", "").strip().lower()
         if ccls in ("TButton", "Button") and label in labels:
-            user32.PostMessageW(ch, BM_CLICK, 0, 0)
+            if not user32.PostMessageW(ch, BM_CLICK, 0, 0):
+                raise ctypes.WinError(ctypes.get_last_error())
             return ctext
     return None
-
-
-def click_ok(pid: int) -> bool:
-    """Press OK on xEdit's module-selection dialog (ctypes fallback).
-
-    Used only when UI Automation is not available; the label set covers a
-    localized Windows ("Aceptar") instead of hardcoding "OK".
-    """
-    for hwnd, cls, _title in windows(pid):
-        if cls != MODULE_SELECT_CLASS:
-            continue
-        for ch, ccls, ctext in children(hwnd):
-            label = ctext.replace("&", "").strip().lower()
-            if ccls in ("TButton", "Button") and label in OK_LABELS:
-                user32.PostMessageW(ch, BM_CLICK, 0, 0)
-                return True
-        # Last resort for a real Win32 dialog: IDOK through WM_COMMAND.
-        user32.PostMessageW(hwnd, WM_COMMAND, IDOK, 0)
-        return True
-    return False

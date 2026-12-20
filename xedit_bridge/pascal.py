@@ -14,6 +14,7 @@ Two hard rules learned from the interpreter:
 
 from __future__ import annotations
 
+import re
 from typing import Iterable
 
 PRELUDE = r"""
@@ -466,10 +467,11 @@ def _indent(text: str, spaces: int = 4) -> str:
 
 def render(body: str, out_path: str, run_id: str) -> str:
     """La plantilla de lectura solo permite emitir el informe de esta sesión."""
-    prelude = PRELUDE.replace("@RUNID@", pliteral(run_id)).replace("@OUT@", pliteral(out_path))
-    return TEMPLATE.replace("@BODY@", _indent(body.strip(), 4)).replace(
-        "@PRELUDE@", prelude.strip()
-    )
+    # La sustitución en una sola pasada evita interpretar texto del usuario como código.
+    literales = {"@RUNID@": pliteral(run_id), "@OUT@": pliteral(out_path)}
+    prelude = re.sub(r"@RUNID@|@OUT@", lambda m: literales[m.group()], PRELUDE)
+    partes = {"@BODY@": _indent(body.strip(), 4), "@PRELUDE@": prelude.strip()}
+    return re.sub(r"@BODY@|@PRELUDE@", lambda m: partes[m.group()], TEMPLATE)
 
 
 # --------------------------------------------------------------------------

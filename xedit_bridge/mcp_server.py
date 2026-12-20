@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import traceback
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, overload
 
 from . import __version__, safety
 from . import config as cfgmod
+from .native import AUTHORITY
 from .ops import Ops
 from .runner import RunResult
 
 PROTOCOL = "2024-11-05"
 
+_TIMEOUT = {"type": "integer", "minimum": 5, "maximum": cfgmod.Config.max_timeout}
 _READ = {
     "readOnlyHint": True,
     "destructiveHint": False,
@@ -37,6 +41,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "timeout": _TIMEOUT,
                 "profile": {
                     "type": "string",
                     "description": "Admitted target file name (default: last admission)",
@@ -56,6 +61,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "timeout": _TIMEOUT,
                 "signature": {"type": "string", "description": "4-char record signature"},
                 "plugin": {"type": "string", "description": "plugin file name"},
                 "edid_contains": {
@@ -87,6 +93,7 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
+                "timeout": _TIMEOUT,
                 "ident": {
                     "type": "string",
                     "description": "Plugin.esp:000804, 8-digit FormID or EditorID",
@@ -101,7 +108,11 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "xedit_check",
-        "description": "In the default audit profile, run official SSEEdit CheckForErrors completely and return native findings, warnings and completeness evidence. clean is meaningful only when check_complete is true.",
+        "description": (
+            "Run SSEEdit CheckForErrors and return native findings and completeness evidence. "
+            "Use clean only when check_complete is true. If mcp_response_truncated is true, "
+            "native_verdict summarizes the local run for diagnosis only."
+        ),
         "annotations": _READ,
         "inputSchema": {
             "type": "object",
@@ -109,9 +120,7 @@ TOOLS: list[dict[str, Any]] = [
                 "plugin": {"type": "string"},
                 "max_errors": {"type": "integer", "default": 50, "minimum": 1, "maximum": 500},
                 "profile": {"type": "string"},
-                # 1.0.5: optional per-call engine timeout; tools() advertises the configured max_timeout and
-                # dispatch refuses anything outside it before any audit starts.
-                "timeout": {"type": "integer", "minimum": 5, "maximum": 600},
+                "timeout": _TIMEOUT,
             },
             "additionalProperties": False,
         },
@@ -133,6 +142,24 @@ def _error_result(message: str) -> dict[str, Any]:
     }
 
 
+def _native_verdict(data: dict[str, Any]) -> dict[str, Any]:
+    """Resumen local de tamaño acotado, independiente del recorte del transporte."""
+    summary: dict[str, Any] = {}
+    for key in ("ok", "clean", "check_complete", "truncated"):
+        if type(data.get(key)) is bool:
+            summary[key] = data[key]
+    for key in ("native_counter_records", "native_processed_records"):
+        value = data.get(key)
+        if type(value) is int and 0 <= value <= 0xFFFFFFFF:
+            summary[key] = value
+    if data.get("prospective_integrity") in ("PASS", "FAIL"):
+        summary["prospective_integrity"] = data["prospective_integrity"]
+    run_id = data.get("run_id")
+    if isinstance(run_id, str) and re.fullmatch("[a-fA-F0-9]{16}", run_id):
+        summary["run_id"] = run_id
+    return summary
+
+
 def _text_result(
     result: RunResult,
     cfg: cfgmod.Config | None = None,
@@ -148,28 +175,30 @@ def _text_result(
     payload: dict[str, Any] = {"ok": result.ok, "duration_s": round(result.duration, 2)}
     if untrusted:
         payload["notice"] = safety.UNTRUSTED_NOTICE
-        payload["untrusted_data"] = safety.sanitize(
-            result.data, max_chars=max_chars, total_chars=budget
-        )
-        if result.data.get("authority") == "SSEEdit-native-CheckForErrors" and payload[
-            "untrusted_data"
-        ] != safety.sanitize(result.data):
-            payload["ok"] = False
-            payload["untrusted_data"].update(
-                ok=False,
-                clean=False,
-                check_complete=False,
-                truncated=True,
-                mcp_response_truncated=True,
-            )
-            payload["errors"] = ["Native audit response was truncated; inspect retained raw log."]
+        sanitizer = safety.Sanitizer(max_chars, budget)
+        data = sanitizer.sanitize(result.data)
+        payload["untrusted_data"] = data
         if result.errors:
-            payload["errors"] = safety.sanitize(
-                result.errors, max_chars=max_chars, total_chars=budget
-            )
+            payload["errors"] = sanitizer.sanitize(result.errors)
         if not result.ok and result.log:
             tail = "\n".join(result.log.strip().splitlines()[-15:])
-            payload["log_tail"] = safety.clean_text(tail, max_chars * 4)
+            payload["log_tail"] = sanitizer.sanitize(tail)
+        if sanitizer.truncated:
+            payload["mcp_response_truncated"] = True
+            if result.data.get("authority") == AUTHORITY:
+                # Un cliente anterior todavía debe rechazar una entrega incompleta.
+                payload["ok"] = False
+                data.update(
+                    ok=False,
+                    clean=False,
+                    check_complete=False,
+                    truncated=True,
+                    mcp_response_truncated=True,
+                    native_verdict=_native_verdict(result.data),
+                )
+                payload.setdefault("errors", []).append(
+                    "Native audit response was truncated; inspect retained raw log."
+                )
     else:
         payload["data"] = result.data
         if result.errors:
@@ -234,11 +263,11 @@ class Server:
         return [self._bounded(t) for t in TOOLS]
 
     def _bounded(self, tool: dict[str, Any]) -> dict[str, Any]:
-        """Advertise the configured engine timeout bound for xedit_check (the static schema stays untouched)."""
-        if tool["name"] != "xedit_check":
-            return tool
-        tool = json.loads(json.dumps(tool))
-        tool["inputSchema"]["properties"]["timeout"]["maximum"] = self.cfg.max_timeout
+        """Publicar el límite de la instalación sin modificar el esquema compartido."""
+        tool = deepcopy(tool)
+        properties = tool["inputSchema"]["properties"]
+        if "timeout" in properties:
+            properties["timeout"]["maximum"] = self.cfg.max_timeout
         return tool
 
     def dispatch(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -256,10 +285,13 @@ class Server:
 
         if name == "xedit_status":
             return _text_result(RunResult(ok=True, data=cfg.status()), cfg)
+        timeout = _int_arg(args, "timeout", None)
+        if timeout is not None:
+            cfg.bound_timeout(timeout)
         if name == "xedit_plugins":
-            return _text_result(ops.plugins(profile), cfg)
+            return _text_result(ops.plugins(profile, timeout=timeout), cfg)
         if name == "xedit_query":
-            raw_fields = args.get("fields") or []
+            raw_fields = args.get("fields", [])
             if not isinstance(raw_fields, list) or not all(isinstance(f, str) for f in raw_fields):
                 raise ValueError("fields must be an array of strings")
             return _text_result(
@@ -270,6 +302,7 @@ class Server:
                     limit=_int_arg(args, "limit", 100),
                     fields=[(f, f) for f in raw_fields],
                     profile=profile,
+                    timeout=timeout,
                 ),
                 cfg,
             )
@@ -280,15 +313,11 @@ class Server:
                     plugin=_str_arg(args, "plugin"),
                     max_nodes=_int_arg(args, "max_nodes", 400),
                     profile=profile,
+                    timeout=timeout,
                 ),
                 cfg,
             )
         if name == "xedit_check":
-            timeout = _int_arg(args, "timeout", None)
-            if timeout is not None:
-                cfg.bound_timeout(
-                    timeout
-                )  # ValueError -> invalid arguments, before any audit starts
             return _text_result(
                 ops.check(
                     plugin=_str_arg(args, "plugin"),
@@ -350,10 +379,18 @@ def serve(config_path: str | None = None) -> int:
                 stream.reconfigure(encoding="utf-8")
         except (AttributeError, ValueError):
             pass
-    _OUT = sys.stdout
+    previous_out = _OUT
+    stdout = sys.stdout
+    _OUT = stdout
     sys.stdout = sys.stderr
+    try:
+        return _serve(Server(config_path))
+    finally:
+        sys.stdout = stdout
+        _OUT = previous_out
 
-    server = Server(config_path)
+
+def _serve(server: Server) -> int:
     for raw in _requests(sys.stdin, MAX_REQUEST_CHARS):
         if raw is None:
             _rpc_error(None, -32600, f"Request too large (limit {MAX_REQUEST_CHARS} characters)")
@@ -363,7 +400,7 @@ def serve(config_path: str | None = None) -> int:
             continue
         try:
             msg = json.loads(raw)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             _rpc_error(None, -32700, "Parse error")
             continue
         if (

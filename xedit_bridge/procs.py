@@ -10,9 +10,11 @@ terminates xEdit with it, so no orphan keeps the plugins locked.
 from __future__ import annotations
 
 import ctypes
+import sys
 from ctypes import wintypes
 
-_k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+if sys.platform == "win32":
+    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
 PROCESS_TERMINATE = 0x0001
 PROCESS_SET_QUOTA = 0x0100
@@ -64,29 +66,32 @@ class _ExtendedLimits(ctypes.Structure):
     ]
 
 
-_k32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
-_k32.CreateJobObjectW.restype = wintypes.HANDLE
-_k32.SetInformationJobObject.argtypes = [
-    wintypes.HANDLE,
-    ctypes.c_int,
-    wintypes.LPVOID,
-    wintypes.DWORD,
-]
-_k32.SetInformationJobObject.restype = wintypes.BOOL
-_k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-_k32.AssignProcessToJobObject.restype = wintypes.BOOL
-_k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-_k32.OpenProcess.restype = wintypes.HANDLE
-_k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
-_k32.GetExitCodeProcess.restype = wintypes.BOOL
-_k32.CloseHandle.argtypes = [wintypes.HANDLE]
-_k32.CloseHandle.restype = wintypes.BOOL
+if sys.platform == "win32":
+    _k32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+    _k32.CreateJobObjectW.restype = wintypes.HANDLE
+    _k32.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+    ]
+    _k32.SetInformationJobObject.restype = wintypes.BOOL
+    _k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    _k32.AssignProcessToJobObject.restype = wintypes.BOOL
+    _k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _k32.OpenProcess.restype = wintypes.HANDLE
+    _k32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    _k32.GetExitCodeProcess.restype = wintypes.BOOL
+    _k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _k32.CloseHandle.restype = wintypes.BOOL
 
 
 class KillOnCloseJob:
     """A Job Object that terminates all of its processes when closed."""
 
     def __init__(self) -> None:
+        if sys.platform != "win32":
+            raise RuntimeError("El motor de xEdit requiere Windows")
         handle = _k32.CreateJobObjectW(None, None)
         if not handle:
             raise OSError(ctypes.get_last_error(), "CreateJobObjectW failed")
@@ -132,16 +137,17 @@ class _ThreadEntry32(ctypes.Structure):
     ]
 
 
-_k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
-_k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
-_k32.Thread32First.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ThreadEntry32)]
-_k32.Thread32First.restype = wintypes.BOOL
-_k32.Thread32Next.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ThreadEntry32)]
-_k32.Thread32Next.restype = wintypes.BOOL
-_k32.OpenThread.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-_k32.OpenThread.restype = wintypes.HANDLE
-_k32.ResumeThread.argtypes = [wintypes.HANDLE]
-_k32.ResumeThread.restype = wintypes.DWORD
+if sys.platform == "win32":
+    _k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    _k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    _k32.Thread32First.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ThreadEntry32)]
+    _k32.Thread32First.restype = wintypes.BOOL
+    _k32.Thread32Next.argtypes = [wintypes.HANDLE, ctypes.POINTER(_ThreadEntry32)]
+    _k32.Thread32Next.restype = wintypes.BOOL
+    _k32.OpenThread.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _k32.OpenThread.restype = wintypes.HANDLE
+    _k32.ResumeThread.argtypes = [wintypes.HANDLE]
+    _k32.ResumeThread.restype = wintypes.DWORD
 
 
 def resume_primary_thread(pid: int) -> None:

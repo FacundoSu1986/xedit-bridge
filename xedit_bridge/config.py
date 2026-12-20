@@ -6,15 +6,77 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
+from typing import BinaryIO
 
 from . import labgate
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "config.json"
+
+
+class PendingFiles:
+    """Conservar únicamente las copias que se llegaron a publicar."""
+
+    def __init__(self) -> None:
+        self.created: list[tuple[Path, os.stat_result]] = []
+        self.publishing: Path | None = None
+
+    def __enter__(self):
+        return self
+
+    def mkdir(self, path: Path) -> None:
+        labgate.physical(path)
+        path.mkdir(parents=True, exist_ok=False)
+        self.created.append((path, path.stat()))
+
+    def open(self, path: Path) -> BinaryIO:
+        labgate.physical(path)
+        stream = path.open("xb")
+        try:
+            self.created.append((path, os.fstat(stream.fileno())))
+        except BaseException:
+            stream.close()
+            raise
+        return stream
+
+    def write_json(self, path: Path, value: dict) -> None:
+        with self.open(path) as output:
+            output.write((json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode("utf8"))
+
+    def publish(self, temporary: Path, destination: Path, *, replace: bool) -> None:
+        labgate.physical(destination)
+        self.publishing = temporary
+        if replace:
+            os.replace(temporary, destination)
+        else:
+            # En Windows falla si otra instalación acaba de publicar config.json.
+            os.rename(temporary, destination)
+
+    def __exit__(self, kind, error, tb) -> None:
+        if error is None or (self.publishing is not None and not self.publishing.exists()):
+            # Una interrupción posterior al rename no debe retirar datos ya publicados.
+            return
+        for path, original in reversed(self.created):
+            try:
+                labgate.physical(path)
+                current = path.stat()
+                if not os.path.samestat(original, current):
+                    continue
+                if stat.S_ISDIR(current.st_mode):
+                    path.rmdir()
+                elif current.st_nlink == 1:
+                    if current.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
+                        path.chmod(stat.S_IWRITE)
+                    path.unlink()
+            except FileNotFoundError:
+                continue
+            except (OSError, labgate.IntegrityChanged) as exc:
+                error.add_note(f"No se pudo retirar el archivo temporal {path}: {exc}")
 
 
 @dataclass(frozen=True)
@@ -46,6 +108,7 @@ class Config:
         return self.root / "work"
 
     def status(self):
+        from . import win32uia
         from .admission import _index
 
         index = _index(self)
@@ -53,6 +116,7 @@ class Config:
             "game": self.game,
             "engine": "SSEEdit 4.1.5f",
             "audit_only": True,
+            "dialog_preference": "uia" if win32uia.preferred() else "ctypes",
             "profiles": sorted(index["targets"]),
             "last": index["last"],
         }
@@ -63,7 +127,7 @@ class Config:
             raise ValueError(f"timeout must be between 5 and {self.max_timeout} seconds")
         return value
 
-    def environment(self) -> dict[str, str]:
+    def environment(self, *, pending: PendingFiles | None = None) -> dict[str, str]:
         # También los procesos iniciados desde un cliente MCP reciben carpetas propias.
         user = self.work_dir / "User"
         paths = {
@@ -75,7 +139,15 @@ class Config:
         }
         for path in paths.values():
             labgate.physical(path)
-            path.mkdir(parents=True, exist_ok=True)
+            if pending is None:
+                path.mkdir(parents=True, exist_ok=True)
+            else:
+                # El trabajo y sus subcarpetas nacen después de crear la raíz exclusiva.
+                directory = self.root
+                for component in path.relative_to(self.root).parts:
+                    directory /= component
+                    if not directory.is_dir():
+                        pending.mkdir(directory)
         return {k: str(v) for k, v in paths.items()}
 
 
@@ -89,7 +161,7 @@ def _settings(instance: str, identity: dict) -> dict:
     }
 
 
-def _mcp_example(directory: Path, cfg: Config) -> str:
+def _mcp_example(directory: Path, cfg: Config, pending: PendingFiles) -> str:
     # Las rutas son propias de esta instalación. Los literales JSON también son cadenas TOML.
     def quote(value):
         return json.dumps(str(value), ensure_ascii=False)
@@ -106,7 +178,7 @@ def _mcp_example(directory: Path, cfg: Config) -> str:
         "",
         "[mcp_servers.xedit_bridge_local.env]",
     ]
-    lines.extend(f"{key} = {quote(path)}" for key, path in cfg.environment().items())
+    lines.extend(f"{key} = {quote(path)}" for key, path in cfg.environment(pending=pending).items())
     return "\n".join(lines) + "\n"
 
 
@@ -120,29 +192,37 @@ def setup(exe: Path, directory: Path = ROOT) -> Path:
         raise ValueError("Already configured. Use status or prepare a fresh checkout.")
     if not exe.is_file() or labgate.sha(exe) != labgate.ENGINE_SHA:
         raise ValueError("Expected SSEEdit.exe 4.1.5f (32-bit) with the documented SHA-256")
-    instance = uuid.uuid4().hex[:12]
-    root = directory / ".bridge" / instance
-    labgate.physical(root)
-    root.mkdir(parents=True, exist_ok=False)
-    cfg = Config(root, labgate.product_identity())
-    cfg.xedit_exe.parent.mkdir()
-    with exe.open("rb") as source, cfg.xedit_exe.open("xb") as output:
-        shutil.copyfileobj(source, output)
-    example = _mcp_example(directory, cfg)
-    labgate.check_product(cfg)
-    temporary = root / "setup.json"
-    labgate.write(temporary, _settings(instance, cfg.identity))
-    # En Windows rename falla si un segundo instalador acaba de publicar config.json.
     example_path = directory / "codex-mcp.example.toml"
     labgate.physical(example_path)
-    with example_path.open("x", encoding="utf8") as stream:
-        stream.write(example)
-    os.rename(temporary, config)
+    if example_path.exists():
+        raise FileExistsError(f"Ya existe el ejemplo MCP: {example_path}")
+    instance = uuid.uuid4().hex[:12]
+    root = directory / ".bridge" / instance
+    with PendingFiles() as pending:
+        pending.mkdir(root)
+        cfg = Config(root, labgate.product_identity())
+        pending.mkdir(cfg.xedit_exe.parent)
+        with exe.open("rb") as source, pending.open(cfg.xedit_exe) as output:
+            shutil.copyfileobj(source, output)
+        example = _mcp_example(directory, cfg, pending)
+        labgate.check_product(cfg)
+        temporary = root / "setup.json"
+        pending.write_json(temporary, _settings(instance, cfg.identity))
+        with pending.open(example_path) as stream:
+            stream.write(example.encode("utf8"))
+        pending.publish(temporary, config, replace=False)
     return config
 
 
 def load(path: Path | None = None) -> Config:
-    path = Path(path or CONFIG_PATH).absolute()
+    cfg = _read_settings(Path(path or CONFIG_PATH).absolute())
+    labgate.check_product(cfg)
+    return cfg
+
+
+def _read_settings(path: Path) -> Config:
+    if sys.platform != "win32":
+        raise RuntimeError("xEdit Bridge requiere Windows x64 para ejecutar el motor")
     labgate.physical(path)
     if not path.is_file():
         raise ValueError("Run bridge.py setup --xedit <SSEEdit.exe> first.")
@@ -162,6 +242,4 @@ def load(path: Path | None = None) -> Config:
         or type(raw["format"]) is not int
     ):
         raise ValueError("Expected an unmodified audit-only configuration")
-    cfg = Config(path.parent / ".bridge" / raw["instance"], identity)
-    labgate.check_product(cfg)
-    return cfg
+    return Config(path.parent / ".bridge" / raw["instance"], identity)

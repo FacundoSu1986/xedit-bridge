@@ -1,4 +1,4 @@
-name: Windows tests
+name: Tests
 
 on:
   push:
@@ -10,7 +10,15 @@ permissions:
 
 jobs:
   auditor:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+        python: ["3.11", "3.12", "3.13"]
+        include:
+          - os: ubuntu-latest
+            python: "3.11"
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -18,7 +26,18 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python }}
           architecture: x64
-      - name: Run synthetic tests
+      - name: Pruebas sintéticas
         run: python -B -m unittest discover -s tests -v
+      - name: Instalar herramientas de desarrollo
+        if: runner.os == 'Windows' && matrix.python == '3.11'
+        run: python -m pip install -r requirements-dev.txt
+      - name: Revisar código, formato y tipos
+        if: runner.os == 'Windows' && matrix.python == '3.11'
+        run: |
+          ruff check .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ruff format --check .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          mypy xedit_bridge bridge.py run_admit.py run_mcp.py

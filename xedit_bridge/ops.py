@@ -11,7 +11,7 @@ from .runner import Bridge, RunResult
 #: 8 hex digits = an absolute (load-order) FormID, e.g. 05000804
 HEX8_RE = re.compile(r"^(?:0x|\$)?[0-9a-fA-F]{8}$")
 #: plugin:localid, e.g. Example.esp:000804
-PREFIX_RE = re.compile(r"^(?P<plugin>[^:\\/]+):(?P<id>(?:0x|\$)?[0-9a-fA-F]{1,8})$")
+PREFIX_RE = re.compile(r"^(?P<plugin>[^:\\/]+):(?P<id>(?:0[xX]|\$)?[0-9a-fA-F]+)$")
 SIGNATURE_RE = re.compile(r"^[A-Za-z0-9_]{4}$")
 PLUGIN_NAME_RE = re.compile(r'^[^\\/:*?"<>|\x00-\x1f]{1,255}$')
 
@@ -52,6 +52,12 @@ def _plugin_name(name: str | None) -> str | None:
     return name
 
 
+def _formid(value: str) -> str:
+    if not re.fullmatch(r"(?:0[xX]|\$)?(?:[0-9a-fA-F]{1,6}|[0-9a-fA-F]{8})", value):
+        raise ValueError("FormID inválido. Usá de 1 a 6 dígitos locales u 8 de orden de carga.")
+    return value
+
+
 def parse_ident(ident: str, plugin: str | None = None) -> tuple[str | None, str, str]:
     """Split an identifier into (plugin, kind, value).
 
@@ -60,14 +66,18 @@ def parse_ident(ident: str, plugin: str | None = None) -> tuple[str | None, str,
     validates against the requested plugin. Everything else is an EditorID.
     """
     ident = _text("ident", ident, MAX_IDENT).strip()
+    if not ident:
+        raise ValueError("Falta el identificador del registro")
     match = PREFIX_RE.match(ident)
     if match:
         prefixed = match.group("plugin").strip()
         if plugin and plugin.strip().lower() != prefixed.lower():
             raise ValueError(f"identifier says {prefixed!r} but --plugin says {plugin!r}")
-        return prefixed, "formid", match.group("id")
+        return _plugin_name(prefixed), "formid", _formid(match.group("id"))
+    if re.match(r"(?i)^[^:]+\.(?:esp|esm|esl):", ident):
+        raise ValueError("FormID inválido para el plugin indicado")
     if ident.startswith(("0x", "0X", "$")) or HEX8_RE.match(ident):
-        return plugin, "formid", ident
+        return plugin, "formid", _formid(ident)
     return plugin, "edid", ident
 
 

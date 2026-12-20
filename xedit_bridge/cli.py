@@ -7,8 +7,8 @@ import json
 import sys
 from pathlib import Path
 
+from . import __version__, safety
 from . import config as cfgmod
-from . import safety
 from .ops import Ops
 from .runner import RunResult
 
@@ -68,6 +68,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="bridge.py",
         description="Head-less SSEEdit/xEdit automation bridge",
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     _common_flags(parser)
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -91,8 +92,35 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--plugin")
     c.add_argument("--max-errors", type=int, default=50)
 
-    setup = sub.add_parser("setup", help="prepare a private working copy of SSEEdit 4.1.5f")
-    setup.add_argument("--xedit", type=Path, required=True)
+    setup = sub.add_parser(
+        "setup", allow_abbrev=False, help="prepare a private working copy of SSEEdit 4.1.5f"
+    )
+    setup.add_argument("--config", default=argparse.SUPPRESS)
+    setup.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    source = setup.add_mutually_exclusive_group(required=True)
+    source.add_argument("--xedit", type=Path)
+    source.add_argument(
+        "--refresh",
+        action="store_true",
+        help="verificar las copias y aceptar el código actualizado",
+    )
+
+    clean = sub.add_parser(
+        "clean",
+        allow_abbrev=False,
+        help="revisar sesiones locales antiguas y copias fuera del índice",
+    )
+    clean.add_argument("--config", default=argparse.SUPPRESS)
+    clean.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    clean.add_argument(
+        "--keep-last", type=int, default=10, help="sesiones recientes que se conservan"
+    )
+    clean.add_argument(
+        "--unused-admissions",
+        action="store_true",
+        help="incluir versiones de plugins fuera del índice",
+    )
+    clean.add_argument("--apply", action="store_true", help="eliminar los elementos seleccionados")
 
     _sub(sub, "mcp", "run the MCP server on stdio")
     return parser
@@ -103,16 +131,44 @@ def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
 
+    try:
+        return _execute(args)
+    except (ValueError, KeyError, OSError, RuntimeError) as exc:
+        if args.json and args.cmd != "mcp":
+            return _emit(RunResult(ok=False, error=str(exc)), True)
+        print("Error:", safety.clean_text(str(exc)), file=sys.stderr)
+        return 1
+
+
+def _execute(args: argparse.Namespace) -> int:
     if args.cmd == "mcp":
         from .mcp_server import serve
 
         return serve(args.config)
 
     if args.cmd == "setup":
-        path = cfgmod.setup(args.xedit)
-        print(f"Configured: {path}")
+        if args.refresh:
+            from .maintenance import refresh
+
+            print(json.dumps(refresh(Path(args.config or cfgmod.CONFIG_PATH)), indent=2))
+        else:
+            if args.config:
+                raise ValueError("Usá --config únicamente con setup --refresh")
+            path = cfgmod.setup(args.xedit)
+            print(
+                json.dumps({"ok": True, "config": str(path)})
+                if args.json
+                else f"Configured: {path}"
+            )
         return 0
     cfg = cfgmod.load(Path(args.config) if args.config else None)
+    if args.cmd == "clean":
+        from .maintenance import clean
+
+        report = clean(cfg, args.keep_last, args.unused_admissions, args.apply)
+        print(json.dumps(safety.sanitize(report), indent=2))
+        return 0 if report["ok"] else 1
+
     ops = Ops(cfg)
     if args.cmd == "status":
         print(json.dumps(safety.sanitize(cfg.status()), indent=2))

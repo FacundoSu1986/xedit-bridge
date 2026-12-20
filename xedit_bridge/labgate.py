@@ -12,7 +12,7 @@ ENGINE_SHA = "ccb7ca9e6d826868b186b0b9a0fc012affb3fdc9688250583353e6d84e6a2545"
 
 
 def check_platform():
-    if sys.version_info < (3, 11) or sys.maxsize < 2**32:
+    if sys.platform != "win32" or sys.version_info < (3, 11) or sys.maxsize < 2**32:
         raise RuntimeError("Requires 64-bit Python 3.11 or later on Windows")
     if ctypes.windll.shell32.IsUserAnAdmin():
         raise RuntimeError("Run as a standard user, without elevation")
@@ -37,8 +37,18 @@ def check_product(cfg):
     physical(cfg.work_dir)
     if cfg.xedit_exe.stat().st_nlink != 1 or sha(cfg.xedit_exe) != ENGINE_SHA:
         raise IntegrityChanged("Engine identity mismatch")
-    if product_identity() != cfg.identity:
-        raise IntegrityChanged("Bridge source changed since setup. Prepare a fresh checkout.")
+    current = product_identity()
+    if current != cfg.identity:
+        changed = sorted(
+            name
+            for name in current.keys() | cfg.identity.keys()
+            if current.get(name) != cfg.identity.get(name) or name not in current
+        )
+        raise IntegrityChanged(
+            "Código distinto del registrado en setup ("
+            + ", ".join(changed)
+            + "). Si actualizaste el código, verificá el origen y ejecutá setup --refresh."
+        )
 
 
 def capture(path: Path) -> dict:
