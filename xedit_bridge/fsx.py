@@ -31,10 +31,12 @@ def physical(path: Path) -> None:
     # lstat también reconoce un enlace cuyo destino ya desapareció.
     for part in [path, *path.parents]:
         try:
-            attrs = part.lstat().st_file_attributes
+            state = part.lstat()
         except FileNotFoundError:
             continue
-        if attrs & 0x400:
+        # st_file_attributes only exists on Windows; elsewhere there are no
+        # reparse points to reject.
+        if getattr(state, "st_file_attributes", 0) & 0x400:
             raise IntegrityChanged(f"Reparse point: {part}")
 
 

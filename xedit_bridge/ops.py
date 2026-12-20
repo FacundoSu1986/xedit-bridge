@@ -6,6 +6,7 @@ import re
 
 from . import config as cfgmod
 from . import pascal
+from . import proposal as proposal_mod
 from .runner import Bridge, RunResult
 
 #: 8 hex digits = an absolute (load-order) FormID, e.g. 05000804
@@ -339,3 +340,66 @@ class Ops:
     ) -> RunResult:
         """Alias of :meth:`snapshot` focused on the effective order."""
         return self.snapshot(profile, snapshot_id=snapshot_id, timeout=timeout)
+
+    # -- Fase 3: propuestas de decisiones (metadata local, sin escritura) ---
+
+    def propose(
+        self,
+        ident: str,
+        choices: list,
+        plugin: str | None = None,
+        profile: str | None = None,
+        snapshot_id: str | None = None,
+        timeout: int | None = None,
+        persist: bool = False,
+    ) -> RunResult:
+        """Build a Fase 3 decision proposal for one record.
+
+        Choices are validated before the engine runs; the Fase 2 conflict
+        report resolves each chosen value to the version it comes from.
+        ``persist=True`` (console only) stores the draft as local metadata
+        under ``.bridge/<instance>/proposals/``; MCP previews without storing.
+        Nothing here ever writes a plugin file.
+        """
+        try:
+            choices = proposal_mod.normalize_choices(choices)
+            for choice in choices:
+                if choice["path"].lower() not in proposal_mod.ALLOWED_PATHS:
+                    allowed = ", ".join(sorted(proposal_mod.ALLOWED_PATHS))
+                    raise ValueError(
+                        f"field not allowed yet: {choice['path']!r} (allowed: {allowed})"
+                    )
+        except ValueError as exc:
+            return RunResult(ok=False, error=str(exc))
+        fields = [(c["path"], c["path"]) for c in choices]
+        conflict = self.conflict(
+            ident,
+            plugin=plugin,
+            fields=fields,
+            profile=profile,
+            snapshot_id=snapshot_id,
+            timeout=timeout,
+        )
+        if not conflict.ok:
+            return conflict
+        try:
+            built = proposal_mod.build(ident, conflict.data, choices)
+            if persist:
+                built["proposal_path"] = str(proposal_mod.save(self.cfg, built))
+        except (ValueError, OSError) as exc:
+            return RunResult(ok=False, error=str(exc))
+        conflict.data = built
+        return conflict
+
+    def show_proposal(self, proposal_id: str | None = None, approve: bool = False) -> RunResult:
+        """Review a stored proposal; ``approve`` binds the human confirmation
+        to the recomputed hash (local console operation only)."""
+        try:
+            stored = proposal_mod.load(self.cfg, proposal_id)
+            if approve:
+                stored = proposal_mod.approve(self.cfg, stored)
+            stored = dict(stored)
+            stored["known_ids"] = proposal_mod.list_ids(self.cfg)
+        except (ValueError, OSError) as exc:
+            return RunResult(ok=False, error=str(exc))
+        return RunResult(ok=True, data=stored)

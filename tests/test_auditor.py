@@ -208,6 +208,8 @@ class Instalacion(unittest.TestCase):
                 "conflicts",
                 "snapshot",
                 "admit-snapshot",
+                "propose",
+                "proposal",
             },
         )
         server = mcp_server.Server(str(self.app / "config.json"))
@@ -222,6 +224,7 @@ class Instalacion(unittest.TestCase):
                 "xedit_conflict",
                 "xedit_conflicts",
                 "xedit_snapshot",
+                "xedit_proposal",
             },
         )
         self.assertTrue(all(t["annotations"]["readOnlyHint"] for t in server.tools()))
@@ -256,7 +259,7 @@ class Instalacion(unittest.TestCase):
         self.assertEqual(
             info["result"]["serverInfo"], {"name": "xedit-bridge", "version": __version__}
         )
-        self.assertEqual(len(tools["result"]["tools"]), 8)
+        self.assertEqual(len(tools["result"]["tools"]), 9)
 
     def test_carpeta_data_y_objetivo_explicito(self):
         cfg = self.preparar()

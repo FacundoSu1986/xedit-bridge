@@ -4,7 +4,7 @@
 
 El usuario elige qué valores conservar en un registro que varios plugins modifican. El bridge muestra el efecto esperado de cada elección, crea un ESP separado y comprueba los valores que realmente ganan al recargarlo.
 
-> **Estado (1.2.0):** las etapas 1 y 2 están **implementadas** — captura de snapshot (`run_admit.py --snapshot`, `bridge.py admit-snapshot`) e inspector de conflictos (`bridge.py conflict` / `conflicts` / `snapshot`, tools MCP `xedit_conflict`, `xedit_conflicts`, `xedit_snapshot`). Las etapas 3 a 5 (decisiones, exportación del ESP y aceptación) siguen pendientes. El bridge continúa siendo de solo lectura.
+> **Estado (1.3.0):** las etapas 1, 2 y 3 están **implementadas** — captura de snapshot (`run_admit.py --snapshot`, `bridge.py admit-snapshot`), inspector de conflictos (`bridge.py conflict` / `conflicts` / `snapshot`, tools MCP `xedit_conflict`, `xedit_conflicts`, `xedit_snapshot`) y propuestas de decisiones (`bridge.py propose` / `proposal --approve`, tool MCP `xedit_proposal` en modo lectura). Las etapas 4 y 5 (exportación del ESP y aceptación) siguen pendientes. El bridge continúa siendo de solo lectura.
 
 ## Ejemplo que define la primera entrega
 
@@ -25,7 +25,7 @@ Estimación de **10 a 15 días de trabajo de una persona** para el primer recorr
 | --- | ---: | --- |
 | 1. Capturar el perfil | 2–3 días | Inventario reproducible de plugins activos, versiones, masters, orden efectivo y SHA-256. — **hecho en 1.2.0** |
 | 2. Comparar registros | 2–3 días | Informe con todas las versiones de un registro, ganador y diferencias por campo. — **hecho en 1.2.0** |
-| 3. Preparar decisiones | 1–2 días | Propuesta reproducible y revisable con las elecciones del usuario y su alcance exacto. |
+| 3. Preparar decisiones | 1–2 días | Propuesta reproducible y revisable con las elecciones del usuario y su alcance exacto. — **hecho en 1.3.0** |
 | 4. Exportar un parche | 3–4 días | ESP nuevo y comprobado en una carpeta de salida elegida por el usuario. |
 | 5. Aceptación | 2–3 días | Reapertura, comprobación semántica, pruebas de fallos y ejemplos de uso. |
 
@@ -48,7 +48,9 @@ El primer inspector muestra la cadena completa, el ganador real y el valor por p
 
 **Criterio de avance.** El ejemplo anterior y una cadena de tres overrides coinciden campo por campo con la vista de SSEEdit. La consola y MCP devuelven el mismo informe para la misma instantánea.
 
-### 3. Elegir y previsualizar
+### 3. Elegir y previsualizar — implementado en 1.3.0
+
+> Implementación: `xedit_bridge/proposal.py` valida el allowlist (WEAP · `DATA - Game Data\Damage` / `\Value`, hasta 2 elecciones numéricas), resuelve cada valor elegido contra la cadena real (`Ops.propose` reutiliza el reporte de Fase 2) y produce la propuesta con `decisions` (origen, valor previo del ganador, valor elegido), `changes`, `empty_patch`, `dependencies.patch_masters` y un `hash` SHA-256 sobre el alcance estable (snapshot, registro y elecciones). `bridge.py propose` guarda el borrador en `.bridge/<instance>/proposals/`, `bridge.py proposal` lo revisa y `--approve` vincula la confirmación humana al hash recalculado (falla si el archivo fue alterado). MCP expone `xedit_proposal` como preview de solo lectura, sin persistir ni aprobar. Quedan pendientes: la ruta de salida del parche (etapa 4) y ampliar el allowlist a más familias de registros.
 
 El primer conjunto permitido incluye los campos numéricos de daño y valor de `WEAP`. Cada decisión identifica instantánea, registro, ruta de campo, plugin fuente, valor anterior y valor elegido. Partir del registro ganador conserva los campos que el usuario dejó sin tocar. Si todas las decisiones coinciden con el ganador, informar que el parche sería vacío.
 

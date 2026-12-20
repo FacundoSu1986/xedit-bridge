@@ -102,6 +102,13 @@ class Servidor(unittest.TestCase):
         "xedit_conflict": ("conflict", {"ident": "Prueba.esp:000804"}),
         "xedit_conflicts": ("conflicts", {"signature": "WEAP"}),
         "xedit_snapshot": ("snapshot", {}),
+        "xedit_proposal": (
+            "propose",
+            {
+                "ident": "Prueba.esp:000804",
+                "choices": [{"path": "DATA - Game Data\\Damage", "value": "15"}],
+            },
+        ),
     }
 
     def setUp(self):

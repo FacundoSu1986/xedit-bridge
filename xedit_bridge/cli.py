@@ -109,6 +109,26 @@ def build_parser() -> argparse.ArgumentParser:
     sn = _sub(sub, "snapshot", "show snapshot inventory and effective load order")
     sn.add_argument("--snapshot", help="snapshot id (default: last snapshot/admission)")
 
+    pp = _sub(sub, "propose", "build a decision proposal for one record (Fase 3, local)")
+    pp.add_argument("ident", help="FormID (hex) or EditorID")
+    pp.add_argument("--plugin")
+    pp.add_argument(
+        "--choose",
+        action="append",
+        default=[],
+        metavar="PATH=VALUE",
+        help="field path and chosen value (repeatable, up to 2 WEAP numeric fields)",
+    )
+    pp.add_argument("--snapshot", help="snapshot id (default: last admission/snapshot)")
+
+    pr = _sub(sub, "proposal", "review or approve a stored decision proposal")
+    pr.add_argument("--id", help="proposal id (default: most recent)")
+    pr.add_argument(
+        "--approve",
+        action="store_true",
+        help="bind human approval to the proposal hash (local only)",
+    )
+
     admit_snap = sub.add_parser(
         "admit-snapshot",
         allow_abbrev=False,
@@ -287,6 +307,24 @@ def _execute(args: argparse.Namespace) -> int:
                 snapshot_id=args.snapshot,
                 timeout=args.timeout,
             ),
+            args.json,
+        )
+    if args.cmd == "propose":
+        return _emit(
+            ops.propose(
+                args.ident,
+                args.choose,
+                plugin=args.plugin,
+                profile=args.profile,
+                snapshot_id=args.snapshot,
+                timeout=args.timeout,
+                persist=True,
+            ),
+            args.json,
+        )
+    if args.cmd == "proposal":
+        return _emit(
+            ops.show_proposal(args.id, approve=args.approve),
             args.json,
         )
     return 2
