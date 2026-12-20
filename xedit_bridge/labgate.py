@@ -3,6 +3,7 @@
 import ctypes
 import stat
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 
 from .fsx import IntegrityChanged, physical, sha, signature, write
@@ -114,3 +115,71 @@ class Transaction:
 
 def transaction(cfg, profile, directory):
     return Transaction(cfg, profile, directory)
+
+
+class PatchTransaction:
+    """Integrity gate for the Fase 4 export staging area.
+
+    Same content rules as :class:`check_admitted` -- every declared input must
+    be the single physical, read-only, hash-matching file the manifest
+    captured -- but the staging ``Data`` lives under ``work/patches/<run>``
+    instead of ``root/admissions|snapshots``, and session A may legitimately
+    contain the new patch file (``allowed_new``) before Python injects it into
+    the manifest. Nothing outside the declared inputs may appear.
+    """
+
+    def __init__(self, cfg, profile, directory, allowed_new: Iterable[str] = ()) -> None:
+        self.cfg = cfg
+        self.profile = profile
+        self.directory = Path(directory)
+        self.allowed_new = {name.lower() for name in allowed_new}
+
+    def __enter__(self) -> "PatchTransaction":
+        check_product(self.cfg)
+        self._verify()
+        write(self.directory / "before.json", self.profile.entries)
+        return self
+
+    def _verify(self) -> None:
+        data = self.profile.data_path
+        physical(data)
+        if not data.is_dir() or data.name != "Data":
+            raise IntegrityChanged(f"Staging is not a Data folder: {data}")
+        listed = {item.name for item in data.iterdir()}
+        expected = set(self.profile.entries)
+        missing = expected - listed
+        extras = {item for item in listed - expected if item.lower() not in self.allowed_new}
+        if missing or extras:
+            raise IntegrityChanged(
+                f"Staging differs from its manifest: missing={sorted(missing)} "
+                f"unexpected={sorted(extras)}"
+            )
+        for name, entry in self.profile.entries.items():
+            path = data / name
+            physical(path)
+            info = path.stat()
+            if not path.is_file() or info.st_nlink != 1:
+                raise IntegrityChanged(f"Input changed: {name}")
+            # st_file_attributes only exists on Windows; on other platforms
+            # there is no read-only attribute to enforce.
+            attrs = getattr(info, "st_file_attributes", None)
+            if attrs is not None and not attrs & stat.FILE_ATTRIBUTE_READONLY:
+                raise IntegrityChanged(f"Input is not read-only: {name}")
+            if capture(path) != entry:
+                raise IntegrityChanged(f"Input changed: {name}")
+
+    def poll(self) -> None:
+        """Cheap signature check on every engine step (Transaction.poll)."""
+        for name, entry in self.profile.entries.items():
+            if signature(self.profile.data_path / name) != entry["identity_size_mtime_links"]:
+                raise IntegrityChanged(f"Input changed during audit: {name}")
+
+    def __exit__(self, _type, _value, _traceback) -> None:
+        check_product(self.cfg)
+        self._verify()
+        write(self.directory / "after.json", self.profile.entries)
+
+
+def patch_transaction(cfg, profile, directory, allowed_new: Iterable[str] = ()) -> PatchTransaction:
+    """Factory mirroring :func:`transaction` for :class:`PatchTransaction`."""
+    return PatchTransaction(cfg, profile, directory, allowed_new)

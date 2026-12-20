@@ -315,7 +315,14 @@ def parse_log(
     }
 
 
-def check(bridge, profile, target, max_errors=500, timeout=None):
+def check(bridge, profile, target, max_errors=500, timeout=None, gate=None):
+    """Run ``-CheckForErrors`` against ``target`` (Fase 3).
+
+    ``gate`` swaps the staging-integrity transaction for Fase 4 exports, whose
+    staging Data lives under ``work/patches`` instead of the shared snapshot
+    folder; it must expose the same ``__enter__``/``poll``/``__exit__``
+    protocol as :func:`labgate.transaction`.
+    """
     cfg = bridge.cfg
     mutex = locks.ProcessMutex(locks.name_for(profile.data_path))
     session = None
@@ -334,7 +341,7 @@ def check(bridge, profile, target, max_errors=500, timeout=None):
         timeout = cfg.bound_timeout(timeout)
         bridge.acquire_data(mutex, timeout)
         session = bridge._prepare(profile)
-        with labgate.transaction(cfg, profile, session / "integrity") as tx:
+        with (gate or labgate.transaction)(cfg, profile, session / "integrity") as tx:
             selected = profile.plugins
             log = session / "run.log"
             if log.exists():
