@@ -44,6 +44,11 @@ class Bridge:
         session = self.cfg.work_dir / "runs" / uuid.uuid4().hex[:16]
         labgate.physical(session)
         session.mkdir(parents=True, exist_ok=False)
+        # La limpieza toma el mismo mutex Data que el motor antes de tocar una sesión.
+        labgate.write(
+            session / "owner.json",
+            {"admission_id": profile.data_path.parent.name, "session_id": session.name},
+        )
         for name in ("scripts", "settings", "backups", "temp", "saves", "ini", "cache"):
             (session / name).mkdir()
         (session / "plugins.txt").write_text(
@@ -52,17 +57,32 @@ class Bridge:
         (session / "ini/game.ini").write_text(MINIMAL_INI, encoding="utf-8")
         return session
 
+    @staticmethod
+    def acquire_data(mutex: locks.ProcessMutex, timeout: int) -> None:
+        if not mutex.acquire(timeout + 60):
+            raise RuntimeError(
+                "La copia para auditar está ocupada. Reintentá al terminar la sesión."
+            )
+
     def run(self, body: str, profile: cfgmod.Profile, timeout: int | None = None) -> RunResult:
         mutex = locks.ProcessMutex(locks.name_for(profile.data_path))
+        session = None
+        result = None
         try:
             timeout = self.cfg.bound_timeout(timeout)
-            if not mutex.acquire(timeout + 60):
-                raise RuntimeError("Audit directory busy")
+            self.acquire_data(mutex, timeout)
             session = self._prepare(profile)
             with labgate.transaction(self.cfg, profile, session / "integrity") as observed:
-                return self._run_locked(body, profile, timeout, session, observed)
+                result = self._run_locked(body, profile, timeout, session, observed)
+            return result
         except (ValueError, OSError, RuntimeError) as exc:
-            return RunResult(ok=False, error=str(exc))
+            # El control de salida puede invalidar el informe incluso después de leerlo.
+            if result is None:
+                result = RunResult(ok=False, session=session)
+            result.ok = False
+            result.data.update(ok=False, clean=False, check_complete=False)
+            result.error = f"{result.error}; {exc}" if result.error else str(exc)
+            return result
         finally:
             mutex.release()
 
@@ -154,9 +174,8 @@ class Bridge:
                     # the execution deadline after that wait.
                     timed_out = time.monotonic() >= deadline
                     break
-                # A script that fails to compile never reaches -autoexit: the
-                # process stays alive with the main window open. Once the error
-                # dialog has been read and closed there is nothing left to wait for.
+                # El motor puede quedar abierto si el script falla al compilar.
+                # Ante un diálogo inesperado se interrumpe sin pulsar ningún botón.
                 if any(event.startswith("fatal:") for event in list(seen)):
                     aborted = True
                     break
@@ -223,8 +242,17 @@ class Bridge:
                     if isinstance(parsed, dict)
                     else {"ok": False, "errors": ["result.json is not an object"]}
                 )
+                for key in ("errors", "warnings"):
+                    if key in data and (
+                        not isinstance(data[key], list)
+                        or not all(isinstance(item, str) for item in data[key])
+                    ):
+                        data = {"ok": False, "errors": [f"result.json: invalid {key}"]}
+                        break
+                if not isinstance(data.get("ok"), bool) and not data.get("errors"):
+                    data = {"ok": False, "errors": ["result.json: invalid ok"]}
                 break
-            except (json.JSONDecodeError, OSError) as exc:
+            except (ValueError, OSError, RecursionError) as exc:
                 if attempt == 2:
                     data = {"ok": False, "errors": [f"unreadable result.json: {exc}"]}
                 else:
@@ -259,13 +287,15 @@ class Bridge:
 
         run_ok = (
             bool(data)
-            and bool(data.get("ok", False))
+            and data.get("ok") is True
             and not data.get("errors")
             and sentinel_ok
             and not timed_out
             and not any(event.startswith("fatal:") for event in seen)
         )
 
+        if not run_ok:
+            data["ok"] = False
         if seen and isinstance(data, dict):
             data.setdefault("dialogs", list(seen))
         if warnings:

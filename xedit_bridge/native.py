@@ -6,7 +6,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import labgate, locks, runner, win32gui
+from . import admission, labgate, locks, runner, win32gui
 
 AUTHORITY = "SSEEdit-native-CheckForErrors"
 LOG_LIMIT = 3 * 1024 * 1024
@@ -32,7 +32,7 @@ CONTAINED = re.compile(
     r"Contained subrecords:(?: [A-Za-z0-9_]{1,4})*"
 )  # only right after 'Errors were found in:'
 RECORD_ID = re.compile(r"\[([A-Z0-9_]{4}):([0-9A-Fa-f]{8})\]")
-CORE = ["Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm"]
+CORE = list(admission.CORE)
 
 
 def owner_of(text):
@@ -43,7 +43,14 @@ def owner_of(text):
     result = {"formid": formid.upper(), "signature": sig, "record_name": name}
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
         result["editor_id"] = name
-    if not formid.upper().startswith("FE"):
+    if formid.upper().startswith("FE"):
+        # FE + índice ESL (12 bits) + objeto (12 bits). El registro puede ser un override
+        # de un master, por lo que se conserva también el FormID de carga completo.
+        result.update(
+            local_id=formid[-3:].upper().zfill(6),
+            local_id_source="low 12 bits of explicit light load-order FormID",
+        )
+    else:
         result.update(
             local_id=formid[2:].upper(),
             local_id_source="derived from explicit non-light load-order FormID",
@@ -68,17 +75,15 @@ def parse_log(
         failures.append("native log missing")
     if len(raw) >= LOG_LIMIT:
         failures.append("native log at or above unvalidated 3 MiB limit")
-    try:
-        text = raw.decode("cp1252")
-    except UnicodeDecodeError as exc:
-        text = ""
-        failures.append("CP1252 decode failed: " + str(exc))
+    # U+FFFD solo puede proceder de un byte indefinido en esta página de códigos.
+    # La huella y la longitud se calculan siempre sobre el log original.
+    text = raw.decode("cp1252", errors="replace")
     diagnostics: list[dict] = []
     warnings = []
     findings = []
     load_diagnostics = []
-    pending = []
-    owner = {"formid": None, "signature": None, "record_name": None}
+    pending: list[dict] = []
+    owner = owner_of("")
     phase = "load"
     starts = []
     targets = []
@@ -160,7 +165,12 @@ def parse_log(
             and diagnostics[-1]["kind"] == "structural_context"
             and diagnostics[-1]["line"] == previous
         )
+        # Un contexto estructural solo puede explicar el grupo de errores precedente.
+        if pending and s and not (structural or beat):
+            pending.clear()
+        descriptive = ""
         if critical or structural:
+            owner = owner_of("")
             kind = (
                 "structural_error"
                 if s.startswith("Error: record ")
@@ -179,18 +189,19 @@ def parse_log(
                 item.update(supplied)
                 for earlier in pending:
                     earlier.update(supplied)
-                pending = []
+                pending.clear()
         elif beat:
             # Emitted by a timer while long checks run; the current record owner is unaffected.
             heartbeats += 1
             if beat.group(1).lower() != target.lower():
                 failures.append(f"native heartbeat names a different target at line {number}")
         elif unused:
-            # A warning about one record: never let a later finding inherit an owner across it.
-            owner = {"formid": None, "signature": None, "record_name": None}
+            # Un aviso puede referirse a otro registro.
+            owner = owner_of("")
             if unused.group(1).lower() != target.lower():
                 failures.append(f"native warning names a different plugin at line {number}")
-            ids = RECORD_ID.findall(unused.group(2))
+            descriptive = unused.group(2)
+            ids = RECORD_ID.findall(descriptive)
             if warnings and warnings[-1]["line"] == number:
                 warnings[-1].update(
                     kind="check_unused_data",
@@ -200,18 +211,16 @@ def parse_log(
             check_warnings += 1
         elif contained:
             diagnostics[-1]["contained_subrecords"] = s.split(":", 1)[1].split()
-        elif phase == "check" and OWNER.fullmatch(s):
-            owner = owner_of(s)
-            pending = []
         elif phase == "check" and " -> " in s:
+            # La descripción puede terminar en el FormID de la referencia errónea.
+            descriptive = s
             path, description = s.split(" -> ", 1)
             findings.append(dict(base, **owner, path=path, description=description, plugin=target))
-        elif (
-            phase == "check"
-            and s
-            and not s.startswith(("Start: Checking for Errors", "Checking for Errors in "))
-        ):
-            owner = {"formid": None, "signature": None, "record_name": None}
+        elif phase == "check" and OWNER.fullmatch(s):
+            owner = owner_of(s)
+            descriptive = owner["record_name"]
+        elif phase == "check" and s and s != "Start: Checking for Errors" and not header:
+            owner = owner_of("")
             failures.append(f"unrecognized native check output at line {number}")
         elif phase == "load" and re.search(
             r"(?i)\b(?:failed|cannot load|could not load|missing master)\b", s
@@ -219,6 +228,13 @@ def parse_log(
             item = dict(base, kind="load_error")
             load_diagnostics.append(item)
             diagnostics.append(item)
+        if "\ufffd" in line:
+            replacements = line.count("\ufffd")
+            warnings.append(dict(base, kind="cp1252_replacement", replacements=replacements))
+            # Solo se toleran sustituciones en datos descriptivos reconocidos. Una
+            # línea de control dañada podría ocultar un fallo de carga o de ejecución.
+            if descriptive.count("\ufffd") != replacements:
+                failures.append(f"CP1252 decode failed in native protocol at line {number}")
         if s:
             previous = number
     ordered = (
@@ -243,16 +259,18 @@ def parse_log(
         failures.append("load/target/start/done/all-done protocol incomplete or inconsistent")
     if not re.search(r"4\.1\.5f[^\r\n]*starting session", text):
         failures.append("native session identity missing")
+    # SSEEdit 4.1.5f limita su salida a 127 incluso con 130 registros erróneos.
     if counter is None or exit_code != min(counter, 127):
         failures.append(f"native exit/counter mismatch: {exit_code}/{counter}")
     if processed is None or processed < 1 or (counter is not None and counter > processed):
         failures.append("native processed/error record counters inconsistent")
     if diagnostics:
         failures.append("native structural/load/execution diagnostics present")
-    # 1.0.5 (external audit P1): every counted error must be explained by a finding or a diagnostic; a positive
-    # counter without any detail means the detail was lost, so the audit is not complete (it was never clean).
-    if counter and not findings and not diagnostics:
-        failures.append("native reported errors but no finding detail was recovered")
+    # El motor cuenta registros, y cada registro puede tener varios campos con
+    # errores. Un detalle sin dueño solo es inequívoco si hay un único registro.
+    records = {finding["formid"] for finding in findings}
+    if counter is not None and (len(records) != counter or (counter > 1 and None in records)):
+        failures.append(f"native finding detail inconsistent with record counter ({counter})")
     if timed_out:
         failures.append("native timeout")
     if forced:
@@ -314,8 +332,7 @@ def check(bridge, profile, target, max_errors=500, timeout=None):
     try:
         labgate.check_product(cfg)
         timeout = cfg.bound_timeout(timeout)
-        if not mutex.acquire(timeout + 60):
-            raise RuntimeError("Data mutex busy")
+        bridge.acquire_data(mutex, timeout)
         session = bridge._prepare(profile)
         with labgate.transaction(cfg, profile, session / "integrity") as tx:
             selected = profile.plugins

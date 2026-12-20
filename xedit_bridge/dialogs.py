@@ -2,20 +2,13 @@
 
 from __future__ import annotations
 
-import os
 import time
 from typing import Any
 
 from . import win32gui, win32uia
 
 MODULE_SELECT = "TfrmModuleSelect"
-MESSAGE_BOX = "#32770"
-
-DISMISSABLE_PREFIX = "Tfrm"
 NEVER_TOUCH = {"TfrmMain", "TApplication"}
-
-AFFIRMATIVE = win32uia.AFFIRMATIVE_ORDER
-CLOSE = win32uia.CLOSE_ORDER
 
 POLL_SECONDS = 0.35
 SETTLE_SECONDS = 0.6
@@ -26,7 +19,7 @@ VERIFY_SECONDS = 10.0
 def watch(pid: int, stop: Any, events: list[str]) -> None:
     """Thread body: keep xEdit's modal dialogs from blocking the run."""
     session = None
-    if os.environ.get("XEDIT_BRIDGE_NO_UIA") != "1" and win32uia.available():
+    if win32uia.preferred():
         try:
             session = win32uia.Session()
         except Exception as exc:  # pragma: no cover - depends on the machine
@@ -43,6 +36,12 @@ def watch(pid: int, stop: Any, events: list[str]) -> None:
             except Exception:
                 events.append("fatal: dialog enumeration failed; audit observation incomplete")
                 return
+            # Un HWND puede asignarse a otra ventana cuando la anterior desaparece.
+            visibles = {hwnd for hwnd, cls, _ in windows if cls == MODULE_SELECT}
+            for registro in (pending, handled):
+                for desaparecido in set(registro) - visibles:
+                    registro.pop(desaparecido)
+            stuck.intersection_update(visibles)
             for hwnd, cls, title in windows:
                 if cls in NEVER_TOUCH:
                     continue
@@ -66,12 +65,19 @@ def watch(pid: int, stop: Any, events: list[str]) -> None:
                 if waited < SETTLE_SECONDS and waited < SETTLE_MAX_SECONDS:
                     continue
 
+                if win32gui._pid(hwnd) != pid:
+                    events.append("fatal: el selector cambió de proceso durante la observación")
+                    return
                 handled[hwnd] = time.monotonic()
                 pending.pop(hwnd, None)
                 try:
-                    events.append(_act(hwnd, cls, title, element, session))
+                    action = _act(hwnd, cls, title, element, session)
+                    events.append(action)
+                    if action.startswith("fatal:"):
+                        return
                 except Exception as exc:
                     events.append(f"fatal: dialog action failed ({cls}): {exc}")
+                    return
     except Exception as exc:
         events.append(f"fatal: dialog observation failed: {exc}")
     finally:
@@ -80,12 +86,6 @@ def watch(pid: int, stop: Any, events: list[str]) -> None:
                 session.close()
             except Exception as exc:
                 events.append(f"fatal: dialog observer cleanup failed: {exc}")
-
-
-def _is_dismissable(cls: str) -> bool:
-    if cls in (MODULE_SELECT, MESSAGE_BOX):
-        return True
-    return cls.startswith(DISMISSABLE_PREFIX) and cls not in NEVER_TOUCH
 
 
 def _signature(hwnd: int, element: Any, session: win32uia.Session | None) -> tuple[str, ...]:
@@ -127,12 +127,6 @@ def _inside_client(button: dict[str, Any], client: tuple[int, int, int, int]) ->
     return client[0] <= cx <= client[2] and client[1] <= cy <= client[3]
 
 
-def _labels_for(cls: str) -> list[list[str]]:
-    if cls == MODULE_SELECT:
-        return [["ok"]]
-    return []
-
-
 def _act(
     hwnd: int,
     cls: str,
@@ -144,99 +138,21 @@ def _act(
     # Generic VCL forms and message boxes must remain untouched.
     if cls != MODULE_SELECT or title.strip() != "Module Selection":
         return f"fatal: unexpected dialog {cls} {title!r}; no action taken"
-    labels = {
+    labels = sorted(
         text.replace("&", "").strip().lower()
         for _handle, kind, text in win32gui.children(hwnd)
         if kind in ("TButton", "Button")
-    }
-    if labels != {"load", "save", "delete", "ok"}:
-        return f"fatal: unexpected module selection controls {sorted(labels)!r}; no action taken"
+    )
+    if labels != ["delete", "load", "ok", "save"]:
+        return f"fatal: unexpected module selection controls {labels!r}; no action taken"
     if element is not None and session is not None:
-        return _act_uia(hwnd, element, cls, title, session)
-    return _act_ctypes(hwnd, cls, title)
-
-
-def _act_uia(hwnd: int, element: Any, cls: str, title: str, session: win32uia.Session) -> str:
-    buttons = _dialog_buttons(hwnd, element, session)
-    chosen = None
-    for labels in _labels_for(cls):
-        chosen = win32uia.pick_button(buttons, labels)
-        if chosen is not None:
-            break
-
-    if chosen is None:
-        if cls == MESSAGE_BOX:
-            return f"{cls} {title!r}: no matching button (left open)"
-        # A modal without an OK/Aceptar button: close it through the window
-        # manager instead of invoking a title-bar decoration.
-        win32gui.user32.PostMessageW(hwnd, win32gui.WM_CLOSE, 0, 0)
-        names = ", ".join(repr(b["name"]) for b in buttons) or "none"
-        return f"{cls} {title!r}: no affirmative button among [{names}], sent WM_CLOSE"
-
-    result = session.invoke(chosen["element"])
-    detail = ""
-    message = ""
-    if cls != MODULE_SELECT:
-        message = _message_text(hwnd, element, session)
-        if message:
-            detail = " :: " + message
-    prefix = "fatal: " if _looks_like_script_error(message) else ""
-    return f"{prefix}{cls} {title!r}: pressed {chosen['name']!r} via UIA Invoke ({result}){detail}"
-
-
-def _message_text(hwnd: int, element: Any, session: win32uia.Session) -> str:
-    """Text of a message box: ctypes statics first, UIA text controls second.
-
-    VCL message boxes put the message in a plain Win32 Static control, which the
-    UIA Text pattern does not always expose.
-    """
-    try:
-        statics = [t.strip() for _h, c, t in win32gui.children(hwnd) if c == "Static" and t.strip()]
-        if statics:
-            return " / ".join(statics[:3])
-    except Exception:
-        pass
-    try:
-        texts = session.texts(element)
-        if texts:
-            return " / ".join(texts[:3])
-    except Exception:
-        pass
-    return ""
-
-
-def _looks_like_script_error(message: str) -> bool:
-    """A failed script never triggers -autoexit: the process would hang forever."""
-    lowered = message.lower()
-    return "error in unit" in lowered or "error in script" in lowered
-
-
-def _hwnd_of(element: Any, session: win32uia.Session) -> int:
-    try:
-        return int(session._prop(element, "UIA_NativeWindowHandlePropertyId") or 0)
-    except Exception:
-        return 0
-
-
-def _act_ctypes(hwnd: int, cls: str, title: str) -> str:
-    for labels in _labels_for(cls):
-        pressed = win32gui.press_button(hwnd, set(labels))
-        if pressed:
-            message = ""
-            if cls != MODULE_SELECT:
-                try:
-                    statics = [
-                        t.strip()
-                        for _h, c, t in win32gui.children(hwnd)
-                        if c == "Static" and t.strip()
-                    ]
-                    message = " / ".join(statics[:3])
-                except Exception:
-                    message = ""
-            prefix = "fatal: " if _looks_like_script_error(message) else ""
-            detail = f" :: {message}" if message else ""
-            return f"{prefix}{cls} {title!r}: pressed {pressed!r} via BM_CLICK{detail}"
-    if cls == MESSAGE_BOX:
-        win32gui.user32.PostMessageW(hwnd, win32gui.WM_CLOSE, 0, 0)
-        return f"{cls} {title!r}: no button, sent WM_CLOSE"
-    return f"{cls} {title!r}: no matching button (ctypes)"
+        chosen = win32uia.pick_button(_dialog_buttons(hwnd, element, session), ["ok"])
+        if chosen is None:
+            return "fatal: selector de módulos sin botón OK disponible"
+        result = session.invoke(chosen["element"])
+        if result != "S_OK":
+            return f"fatal: UI Automation no pudo confirmar el selector ({result})"
+        return f"{cls} {title!r}: OK (UI Automation)"
+    if not win32gui.press_button(hwnd, {"ok"}):
+        return "fatal: el selector de módulos perdió su botón OK"
+    return f"{cls} {title!r}: OK (BM_CLICK)"

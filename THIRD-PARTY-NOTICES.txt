@@ -1,4 +1,4 @@
-xEdit Bridge 1.1.0 — edición independiente de auditoría
+xEdit Bridge — edición independiente de auditoría
 
 El paquete distribuye código fuente del bridge, pruebas sintéticas y documentación.
 Copyright © 2026 FacundoSu1986.

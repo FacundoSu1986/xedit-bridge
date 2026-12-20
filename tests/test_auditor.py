@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests.fixtures import Mo2Fixture, plugin
-from xedit_bridge import admission, config, labgate, mcp_server, native, ops, runner
+from xedit_bridge import __version__, admission, config, labgate, mcp_server, native, ops, runner
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -76,6 +76,7 @@ class Veredictos(unittest.TestCase):
                 self.assertFalse(result["check_complete"])
 
 
+@unittest.skipUnless(sys.platform == "win32", "Instalación local de Windows")
 class Instalacion(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -193,7 +194,7 @@ class Instalacion(unittest.TestCase):
         )
         self.assertEqual(
             set(commands),
-            {"setup", "status", "plugins", "query", "check", "record", "mcp", "selftest"},
+            {"setup", "status", "plugins", "query", "check", "record", "mcp", "selftest", "clean"},
         )
         server = mcp_server.Server(str(self.app / "config.json"))
         self.assertEqual(
@@ -229,7 +230,9 @@ class Instalacion(unittest.TestCase):
         ):
             self.assertEqual(mcp_server.serve(str(self.app / "config.json")), 0)
         info, tools = map(json.loads, output.getvalue().splitlines())
-        self.assertEqual(info["result"]["serverInfo"], {"name": "xedit-bridge", "version": "1.1.0"})
+        self.assertEqual(
+            info["result"]["serverInfo"], {"name": "xedit-bridge", "version": __version__}
+        )
         self.assertEqual(len(tools["result"]["tools"]), 5)
 
     def test_carpeta_data_y_objetivo_explicito(self):

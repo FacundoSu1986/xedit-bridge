@@ -5,18 +5,21 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import os
+import sys
 from ctypes import wintypes
 
-_k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-_k32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
-_k32.CreateMutexW.restype = wintypes.HANDLE
-_k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-_k32.WaitForSingleObject.restype = wintypes.DWORD
-_k32.ReleaseMutex.argtypes = [wintypes.HANDLE]
-_k32.ReleaseMutex.restype = wintypes.BOOL
-_k32.CloseHandle.argtypes = [wintypes.HANDLE]
-_k32.CloseHandle.restype = wintypes.BOOL
+if sys.platform == "win32":
+    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _k32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+    _k32.CreateMutexW.restype = wintypes.HANDLE
+    _k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    _k32.WaitForSingleObject.restype = wintypes.DWORD
+    _k32.ReleaseMutex.argtypes = [wintypes.HANDLE]
+    _k32.ReleaseMutex.restype = wintypes.BOOL
+    _k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _k32.CloseHandle.restype = wintypes.BOOL
 
+ADMISSION_TIMEOUT = 120
 WAIT_OBJECT_0 = 0x0
 WAIT_ABANDONED = 0x80
 WAIT_TIMEOUT = 0x102
@@ -25,7 +28,12 @@ WAIT_FAILED = 0xFFFFFFFF
 
 def name_for(data_path: str | os.PathLike[str]) -> str:
     """Stable mutex name for a Data directory (case/slash insensitive)."""
-    norm = os.path.normcase(os.path.abspath(str(data_path))).rstrip("\\/")
+    # realpath expande también alias 8.3. Conservar el nombre de las rutas ordinarias.
+    norm = os.path.normcase(os.path.realpath(data_path)).rstrip("\\/")
+    if norm.startswith("\\\\?\\unc\\"):
+        norm = "\\\\" + norm[8:]
+    else:
+        norm = norm.removeprefix("\\\\?\\")
     digest = hashlib.sha1(norm.encode("utf-8", "replace")).hexdigest()[:16]
     return f"Local\\xedit-bridge-{digest}"
 
@@ -40,6 +48,8 @@ class ProcessMutex:
         self._held = False
 
     def acquire(self, timeout_s: float | None) -> bool:
+        if sys.platform != "win32":
+            raise RuntimeError("El mutex de xEdit requiere Windows")
         handle = _k32.CreateMutexW(None, False, self.name)
         if not handle:
             raise OSError(ctypes.get_last_error(), f"CreateMutexW failed for {self.name}")
@@ -49,11 +59,16 @@ class ProcessMutex:
         if state in (WAIT_OBJECT_0, WAIT_ABANDONED):
             self._held = True
             self.abandoned = state == WAIT_ABANDONED
+            if self.abandoned:
+                # El dueño anterior terminó sin liberar la exclusión. Reintentar desde disco.
+                self.release()
+                raise RuntimeError("Mutex abandonado. Verificá la instalación y reintentá.")
             return True
+        error = ctypes.get_last_error()
         self._close()
         if state == WAIT_TIMEOUT:
             return False
-        raise OSError(ctypes.get_last_error(), f"WaitForSingleObject failed ({state:#x})")
+        raise OSError(error, f"WaitForSingleObject failed ({state:#x})")
 
     def release(self) -> None:
         if self._handle and self._held:

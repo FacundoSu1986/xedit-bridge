@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from importlib import import_module
 from typing import Any
@@ -33,6 +34,10 @@ BUTTON_CANCEL = set(CLOSE_ORDER)
 
 class UiaUnavailable(RuntimeError):
     """Raised when UI Automation cannot be initialised on this machine."""
+
+
+def preferred() -> bool:
+    return os.environ.get("XEDIT_BRIDGE_NO_UIA") != "1" and available()
 
 
 def available() -> bool:

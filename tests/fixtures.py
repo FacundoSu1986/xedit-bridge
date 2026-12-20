@@ -2,7 +2,7 @@
 
 import struct
 
-CORE = ["Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm"]
+from xedit_bridge.admission import CORE
 
 
 def plugin(masters=(), flags=0, seed=0):
