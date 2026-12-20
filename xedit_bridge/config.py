@@ -85,6 +85,12 @@ class Profile:
     data_path: Path
     plugins: list[str]
     entries: dict
+    # Snapshot (Fase 1): when this profile comes from a full load-order
+    # snapshot, these carry the snapshot identity and the effective order.
+    # Admissions leave them None for backward compatibility.
+    snapshot_id: str | None = None
+    load_order: list[str] | None = None
+    masters: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -109,9 +115,10 @@ class Config:
 
     def status(self):
         from . import win32uia
-        from .admission import _index
+        from .admission import _index, _snapshot_index
 
         index = _index(self)
+        snapshots = _snapshot_index(self)
         return {
             "game": self.game,
             "engine": "SSEEdit 4.1.5f",
@@ -119,6 +126,8 @@ class Config:
             "dialog_preference": "uia" if win32uia.preferred() else "ctypes",
             "profiles": sorted(index["targets"]),
             "last": index["last"],
+            "snapshots": sorted(snapshots["snapshots"]),
+            "last_snapshot": snapshots["last"],
         }
 
     def bound_timeout(self, timeout: int | None) -> int:

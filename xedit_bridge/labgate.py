@@ -63,7 +63,12 @@ def capture(path: Path) -> dict:
 def check_admitted(cfg, profile):
     data = profile.data_path
     physical(data)
-    if data.parent.parent != cfg.root / "admissions" or data.name != "Data":
+    # Fase 1: snapshots live under snapshots/, admissions under admissions/.
+    # Both share the same Data/ + manifest.json layout and read-only invariant.
+    if (
+        data.parent.parent not in (cfg.root / "admissions", cfg.root / "snapshots")
+        or data.name != "Data"
+    ):
         raise IntegrityChanged("Unexpected audit directory")
     if set(profile.plugins) != set(profile.entries) or {p.name for p in data.iterdir()} != set(
         profile.plugins

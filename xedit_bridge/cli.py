@@ -92,6 +92,35 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--plugin")
     c.add_argument("--max-errors", type=int, default=50)
 
+    cf = _sub(sub, "conflict", "show the override chain and winner for one record")
+    cf.add_argument("ident", help="FormID (hex) or EditorID")
+    cf.add_argument("--plugin")
+    cf.add_argument("--field", action="append", default=[], help="element path to compare")
+    cf.add_argument("--max-nodes", type=int, default=400)
+    cf.add_argument("--snapshot", help="snapshot id (default: last admission/snapshot)")
+
+    cs = _sub(sub, "conflicts", "list records of a signature that have overrides")
+    cs.add_argument("signature", help="4-char record signature, e.g. WEAP")
+    cs.add_argument("--plugin")
+    cs.add_argument("--limit", type=int, default=100)
+    cs.add_argument("--field", action="append", default=[], help="element path to include")
+    cs.add_argument("--snapshot", help="snapshot id (default: last admission/snapshot)")
+
+    sn = _sub(sub, "snapshot", "show snapshot inventory and effective load order")
+    sn.add_argument("--snapshot", help="snapshot id (default: last snapshot/admission)")
+
+    admit_snap = sub.add_parser(
+        "admit-snapshot",
+        allow_abbrev=False,
+        help="copy the whole effective load order as one snapshot",
+    )
+    admit_snap.add_argument("--config", default=argparse.SUPPRESS)
+    admit_snap.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
+    snap_source = admit_snap.add_mutually_exclusive_group(required=True)
+    snap_source.add_argument("--mo2", type=Path, help="Folder containing ModOrganizer.ini")
+    snap_source.add_argument("--data", type=Path, help="Folder containing all plugins")
+    admit_snap.add_argument("--profile", help="MO2 profile name")
+
     setup = sub.add_parser(
         "setup", allow_abbrev=False, help="prepare a private working copy of SSEEdit 4.1.5f"
     )
@@ -169,6 +198,16 @@ def _execute(args: argparse.Namespace) -> int:
         print(json.dumps(safety.sanitize(report), indent=2))
         return 0 if report["ok"] else 1
 
+    if args.cmd == "admit-snapshot":
+        from . import admission
+
+        try:
+            result = admission.admit_snapshot(args.mo2, args.profile, cfg, data_dir=args.data)
+        except (ValueError, OSError, RuntimeError, KeyError) as exc:
+            result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        print(json.dumps(safety.sanitize(result), indent=2))
+        return 0 if result.get("ok") else 1
+
     ops = Ops(cfg)
     if args.cmd == "status":
         print(json.dumps(safety.sanitize(cfg.status()), indent=2))
@@ -209,6 +248,43 @@ def _execute(args: argparse.Namespace) -> int:
                 plugin=args.plugin,
                 max_errors=args.max_errors,
                 profile=args.profile,
+                timeout=args.timeout,
+            ),
+            args.json,
+        )
+    if args.cmd == "conflict":
+        fields = [(f, f) for f in args.field]
+        return _emit(
+            ops.conflict(
+                args.ident,
+                plugin=args.plugin,
+                fields=fields,
+                max_nodes=args.max_nodes,
+                profile=args.profile,
+                snapshot_id=args.snapshot,
+                timeout=args.timeout,
+            ),
+            args.json,
+        )
+    if args.cmd == "conflicts":
+        fields = [(f, f) for f in args.field]
+        return _emit(
+            ops.conflicts(
+                args.signature,
+                plugin=args.plugin,
+                limit=args.limit,
+                fields=fields,
+                profile=args.profile,
+                snapshot_id=args.snapshot,
+                timeout=args.timeout,
+            ),
+            args.json,
+        )
+    if args.cmd == "snapshot":
+        return _emit(
+            ops.snapshot(
+                profile=args.profile,
+                snapshot_id=args.snapshot,
                 timeout=args.timeout,
             ),
             args.json,

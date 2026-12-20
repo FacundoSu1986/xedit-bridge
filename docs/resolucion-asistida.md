@@ -2,7 +2,9 @@
 
 **Propuesta posterior al auditor 1.1.0 · Skyrim SE/AE · Windows · MO2**
 
-El usuario elige qué valores conservar en un registro que varios plugins modifican. El bridge muestra el efecto esperado de cada elección, crea un ESP separado y comprueba los valores que realmente ganan al recargarlo. La versión 1.1.0 sigue disponible como auditor de solo lectura.
+El usuario elige qué valores conservar en un registro que varios plugins modifican. El bridge muestra el efecto esperado de cada elección, crea un ESP separado y comprueba los valores que realmente ganan al recargarlo.
+
+> **Estado (1.2.0):** las etapas 1 y 2 están **implementadas** — captura de snapshot (`run_admit.py --snapshot`, `bridge.py admit-snapshot`) e inspector de conflictos (`bridge.py conflict` / `conflicts` / `snapshot`, tools MCP `xedit_conflict`, `xedit_conflicts`, `xedit_snapshot`). Las etapas 3 a 5 (decisiones, exportación del ESP y aceptación) siguen pendientes. El bridge continúa siendo de solo lectura.
 
 ## Ejemplo que define la primera entrega
 
@@ -21,20 +23,24 @@ Estimación de **10 a 15 días de trabajo de una persona** para el primer recorr
 
 | Etapa | Esfuerzo | Resultado verificable |
 | --- | ---: | --- |
-| 1. Capturar el perfil | 2–3 días | Inventario reproducible de plugins activos, versiones, masters, orden efectivo y SHA-256. |
-| 2. Comparar registros | 2–3 días | Informe con todas las versiones de un registro, ganador y diferencias por campo. |
+| 1. Capturar el perfil | 2–3 días | Inventario reproducible de plugins activos, versiones, masters, orden efectivo y SHA-256. — **hecho en 1.2.0** |
+| 2. Comparar registros | 2–3 días | Informe con todas las versiones de un registro, ganador y diferencias por campo. — **hecho en 1.2.0** |
 | 3. Preparar decisiones | 1–2 días | Propuesta reproducible y revisable con las elecciones del usuario y su alcance exacto. |
 | 4. Exportar un parche | 3–4 días | ESP nuevo y comprobado en una carpeta de salida elegida por el usuario. |
 | 5. Aceptación | 2–3 días | Reapertura, comprobación semántica, pruebas de fallos y ejemplos de uso. |
 
-### 1. Separar prioridad de archivos y orden de plugins
+### 1. Separar prioridad de archivos y orden de plugins — implementado en 1.2.0
+
+> Implementación: `admission.admit_snapshot` copia el load order efectivo a `snapshots/<16hex>/Data` con `manifest.json` (`snapshot_id`, `load_order`, `files`, `masters`) e índice `snapshots.json`. `read_plugins_txt` lee los habilitados (`*`) de `plugins.txt`; `validate_load_order` inserta masters implícitos, exige masters antes que dependientes y rechaza orden inválido, archivos ausentes y ciclos antes de copiar nada. `labgate.check_admitted` y `Config.status()` (`snapshots`, `last_snapshot`) validan y publican los snapshots. Quedan pendientes de la etapa: `loadorder.txt` de MO2 y la comparación con la lista que cargó SSEEdit en runtime (esta última se cubre parcialmente con `xedit_snapshot`, que contrasta el manifiesto con `GetLoadOrder` del motor).
 
 - Reutilizar el lector MO2 y el parser de masters de `admission.py`. La precedencia de `overwrite`, mods y `Data` decide qué archivo físico aporta cada nombre.
 - Leer los plugins habilitados y su orden del perfil, contrastar `plugins.txt`, `loadorder.txt` cuando corresponda y la lista que cargó SSEEdit. Incluir masters implícitos y plugins ligeros. Ante datos inconsistentes, identificar el archivo o la posición en disputa y bloquear la exportación.
 - Armar una copia coherente de todo el conjunto. Las admisiones individuales actuales pueden provenir de perfiles o instantes distintos. Registrar la instancia, el perfil, los hashes y el orden como una instantánea identificable.
 - Probar un mod desactivado, dos archivos homónimos, un master ausente, un ciclo, un cambio de perfil durante la copia y un plugin ESL. Comparar el orden resultante con una sesión de referencia iniciada desde MO2.
 
-### 2. Mostrar quién gana y qué se pierde
+### 2. Mostrar quién gana y qué se pierde — implementado en 1.2.0
+
+> Implementación: `pascal.body_conflict` recorre la cadena con `MasterOrSelf`/`OverrideCount`/`OverrideByIndex`, marca `is_winner` en la última versión y vuelca `winner_tree`; `ops.diff_versions` clasifica cada campo pedido como `identical`, `modified` (con `winner_value`) o `missing`. `pascal.body_conflicts_scan` lista registros con overrides por firma. Comandos: `bridge.py conflict|conflicts|snapshot` y tools MCP `xedit_conflict|xedit_conflicts|xedit_snapshot`. Quedan pendientes: filtrado de overrides idénticos, resolución FE/ligeros contra la tabla de masters de cada versión y el criterio de avance con SSEEdit real (los tests actuales son sintéticos).
 
 Usar scripts de lectura fijos de xEdit para recorrer la cadena de overrides. Identificar un registro por plugin que lo define y FormID local, y mostrar la firma y el FormID de la sesión como contexto. Resolver las referencias con la tabla de masters de cada versión, incluidos los identificadores ligeros FE. Dos archivos pueden tener el mismo ID local para registros distintos.
 

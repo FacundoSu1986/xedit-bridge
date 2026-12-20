@@ -99,6 +99,9 @@ class Servidor(unittest.TestCase):
         "xedit_query": ("query", {"signature": "WEAP"}),
         "xedit_record": ("record", {"ident": "Prueba.esp:000804"}),
         "xedit_check": ("check", {}),
+        "xedit_conflict": ("conflict", {"ident": "Prueba.esp:000804"}),
+        "xedit_conflicts": ("conflicts", {"signature": "WEAP"}),
+        "xedit_snapshot": ("snapshot", {}),
     }
 
     def setUp(self):

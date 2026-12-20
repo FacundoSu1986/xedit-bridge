@@ -1,4 +1,4 @@
-"""Copiar un plugin y sus dependencias desde MO2 o Data para su auditoría local."""
+"""Copiar un plugin y sus dependencias (o --snapshot, el load order completo) para auditar."""
 
 import argparse
 import json
@@ -21,11 +21,21 @@ def main(argv=None) -> int:
         "--data", type=Path, help="Folder containing the plugin and all its masters"
     )
     parser.add_argument("--profile", help="MO2 profile name")
-    parser.add_argument("--plugin", required=True, help="plugin file name, e.g. Mod.esp")
+    parser.add_argument("--plugin", help="plugin file name, e.g. Mod.esp")
+    parser.add_argument(
+        "--snapshot",
+        action="store_true",
+        help="copy the whole effective load order as one snapshot (Fase 1)",
+    )
     args = parser.parse_args(argv)
+    if not args.snapshot and not args.plugin:
+        parser.error("--plugin is required unless --snapshot is used")
     try:
         cfg = config.load(args.config)
-        result = admission.admit(args.mo2, args.profile, args.plugin, cfg, data_dir=args.data)
+        if args.snapshot:
+            result = admission.admit_snapshot(args.mo2, args.profile, cfg, data_dir=args.data)
+        else:
+            result = admission.admit(args.mo2, args.profile, args.plugin, cfg, data_dir=args.data)
     except (ValueError, OSError, RuntimeError, KeyError) as exc:
         result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
     print(json.dumps(result, ensure_ascii=True))

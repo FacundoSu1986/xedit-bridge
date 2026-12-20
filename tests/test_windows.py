@@ -152,6 +152,9 @@ class Dialogos(unittest.TestCase):
         cfg = config.Config(Path("."), {})
         with (
             patch.object(admission, "_index", return_value={"targets": {}, "last": None}),
+            patch.object(
+                admission, "_snapshot_index", return_value={"snapshots": {}, "last": None}
+            ),
             patch.object(win32uia, "available", return_value=True),
         ):
             for desactivar, esperado in (("1", "ctypes"), ("0", "uia")):

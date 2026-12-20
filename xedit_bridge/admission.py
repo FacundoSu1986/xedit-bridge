@@ -393,3 +393,404 @@ def _publish(cfg, table, target):
         "data": str(root / "Data"),
         "manifest": str(manifest),
     }
+
+
+# ---------------------------------------------------------------------------
+# Fase 1: snapshot completo del perfil (load order efectivo, no solo closure)
+# ---------------------------------------------------------------------------
+
+
+def read_plugins_txt(view: Mo2, profile: str) -> list[str]:
+    """Enabled plugins in load order from ``plugins.txt`` (``*`` prefix).
+
+    Disabled entries (no ``*``) are ignored. Duplicates (case-insensitive)
+    are rejected because the effective order would be ambiguous.
+    """
+    path = view.profiles / _component("profile", profile) / "plugins.txt"
+    if not path.is_file():
+        raise ValueError(f"MO2 profile plugins.txt not found: {profile!r}")
+    enabled: list[str] = []
+    for line in path.read_text(encoding="utf-8-sig", errors="strict").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("*"):
+            enabled.append(_plugin_name(stripped[1:].strip()))
+    seen: set[str] = set()
+    for name in enabled:
+        key = name.lower()
+        if key in seen:
+            raise ValueError(f"duplicate plugin in plugins.txt: {name}")
+        seen.add(key)
+    if not enabled:
+        raise ValueError(f"plugins.txt has no enabled plugins: {profile!r}")
+    return enabled
+
+
+def _masters_map(table: dict[str, tuple[str, Path]], names: list[str]) -> dict[str, list[str]]:
+    """Map each plugin (table filename) to its declared masters (table filenames)."""
+    result: dict[str, list[str]] = {}
+    for name in names:
+        path = table[name.lower()][1]
+        declared = masters(path)
+        resolved: list[str] = []
+        for parent in declared:
+            key = parent.lower()
+            if key not in table:
+                raise ValueError(
+                    f"missing masters (not in overwrite, enabled mods or game Data): {parent}"
+                )
+            resolved.append(table[key][1].name)
+        result[name] = resolved
+    return result
+
+
+def validate_load_order(table: dict[str, tuple[str, Path]], plugins: list[str]) -> list[str]:
+    """Validate ``plugins.txt`` order and return the effective load order.
+
+    Rules (doc etapa 1):
+    - every entry must exist in ``table`` (winning file per MO2 precedence);
+    - every declared master must exist in ``table``;
+    - a master listed in ``plugins.txt`` must appear *before* its dependent,
+      otherwise the snapshot is blocked with the disputed position;
+    - masters absent from ``plugins.txt`` but present in ``table`` are
+      implicit: they are inserted before the first dependent that needs them
+      (topological order among implicits themselves);
+    - cycles are rejected.
+
+    Returns filenames with the case from ``table`` (the winning file).
+    """
+    if not plugins:
+        raise ValueError("load order is empty")
+    # Resolve to table filenames, preserving plugins.txt order.
+    ordered: list[str] = []
+    for name in plugins:
+        key = name.lower()
+        if key not in table:
+            raise ValueError(f"plugins.txt lists plugins not found in sources: {name}")
+        ordered.append(table[key][1].name)
+    if len({n.lower() for n in ordered}) != len(ordered):
+        raise ValueError("duplicate plugin in load order")
+
+    masters_by_plugin = _masters_map(table, ordered)
+    # Collect implicit masters (in table, not in plugins.txt) transitively.
+    listed = {n.lower() for n in ordered}
+    implicit: set[str] = set()
+    stack = list(ordered)
+    while stack:
+        current = stack.pop()
+        for parent in masters_by_plugin.get(current, []):
+            if parent.lower() not in listed and parent.lower() not in implicit:
+                implicit.add(parent.lower())
+                # Resolve the implicit master's own masters too.
+                if parent not in masters_by_plugin:
+                    masters_by_plugin[parent] = _masters_map(table, [parent])[parent]
+                stack.append(parent)
+
+    # Strict order check for listed masters.
+    position = {n.lower(): i for i, n in enumerate(ordered)}
+    for name in ordered:
+        for parent in masters_by_plugin.get(name, []):
+            if parent.lower() in position and position[parent.lower()] > position[name.lower()]:
+                raise ValueError(
+                    f"load order conflict: master {parent} must load before {name} "
+                    f"(positions {position[parent.lower()]} > {position[name.lower()]})"
+                )
+
+    # Build effective order: plugins.txt order with implicits inserted
+    # topologically before their first dependent (DFS post-order).
+    effective: list[str] = []
+    done: set[str] = set()
+    active: dict[str, None] = {}
+
+    def visit(name: str) -> None:
+        key = name.lower()
+        if key in done:
+            return
+        if key in active:
+            raise ValueError("master cycle: " + " -> ".join([*active, key]))
+        active[key] = None
+        for parent in masters_by_plugin.get(name, []):
+            visit(parent)
+        del active[key]
+        done.add(key)
+        effective.append(table[key][1].name)
+
+    for name in ordered:
+        visit(name)
+    # Any implicit not reached (should not happen) is appended in topo order.
+    for key in sorted(implicit):
+        if key not in done:
+            visit(table[key][1].name)
+
+    # The engine always loads the official masters before user plugins at
+    # runtime (observed against SSEEdit 4.1.5f), so promote the present CORE
+    # masters to the front in canonical order. Safe: an official master never
+    # depends on a user plugin, and every non-CORE entry already passed the
+    # "master before dependent" check.
+    core_keys = {c.lower() for c in CORE}
+    by_key = {n.lower(): n for n in effective}
+    front = [by_key[c.lower()] for c in CORE if c.lower() in by_key]
+    rest = [n for n in effective if n.lower() not in core_keys]
+    return front + rest
+
+
+def load_order_from_data(table: dict[str, tuple[str, Path]]) -> list[str]:
+    """Effective order for a plain Data folder (no plugins.txt).
+
+    Topological sort over every plugin in ``table`` with the five core
+    masters first (in CORE order). Deterministic: ties break alphabetically.
+    """
+    if not table:
+        raise ValueError("Data folder contains no plugins")
+    names = [table[key][1].name for key in table]
+    masters_by_plugin = _masters_map(table, names)
+    # Seed order: CORE first, then the rest alphabetically.
+    core_lower = {n.lower() for n in CORE}
+    seed = [table[n.lower()][1].name for n in CORE if n.lower() in table]
+    seed += sorted((n for n in names if n.lower() not in core_lower), key=str.lower)
+    effective: list[str] = []
+    done: set[str] = set()
+    active: dict[str, None] = {}
+
+    def visit(name: str) -> None:
+        key = name.lower()
+        if key in done:
+            return
+        if key in active:
+            raise ValueError("master cycle: " + " -> ".join([*active, key]))
+        active[key] = None
+        for parent in masters_by_plugin.get(name, []):
+            visit(parent)
+        del active[key]
+        done.add(key)
+        effective.append(table[key][1].name)
+
+    for name in seed:
+        visit(name)
+    return effective
+
+
+def _snapshot_index(cfg):
+    path = cfg.root / "snapshots.json"
+    labgate.physical(path)
+    if not path.exists():
+        return {"snapshots": {}, "last": None}
+    index = labgate.read(path)
+    if not isinstance(index, dict) or not isinstance(index.get("snapshots"), dict):
+        raise ValueError("Invalid snapshots index")
+    snapshots = index["snapshots"]
+    last = index.get("last")
+    if last is not None and (not isinstance(last, str) or last not in snapshots):
+        raise ValueError("Invalid last snapshot in snapshots index")
+    for sid, pointer in snapshots.items():
+        if (
+            not isinstance(sid, str)
+            or not re.fullmatch(r"[0-9a-f]{16}", sid)
+            or not isinstance(pointer, dict)
+            or not _valid_digest(pointer.get("sha256"))
+        ):
+            raise ValueError(f"Invalid snapshot pointer for {sid!r}")
+    return index
+
+
+def snapshot_for(cfg: cfgmod.Config, snapshot_id: str | None = None) -> cfgmod.Profile:
+    """Load a snapshot as a Profile (target = last plugin in load order)."""
+    index = _snapshot_index(cfg)
+    requested = snapshot_id if snapshot_id is not None else index.get("last")
+    if requested not in index["snapshots"]:
+        raise ValueError(f"{snapshot_id or 'Snapshot'} not found. Run admit-snapshot first.")
+    pointer = index["snapshots"][requested]
+    root = cfg.root / "snapshots" / requested
+    path = root / "manifest.json"
+    labgate.physical(path)
+    if labgate.sha(path) != pointer.get("sha256"):
+        raise labgate.IntegrityChanged("Snapshot manifest changed")
+    manifest = labgate.read(path)
+    if (
+        not isinstance(manifest, dict)
+        or not isinstance(manifest.get("files"), dict)
+        or not isinstance(manifest.get("load_order"), list)
+        or not isinstance(manifest.get("masters"), dict)
+    ):
+        raise ValueError("Invalid snapshot manifest")
+    names = [_plugin_name(n) for n in manifest["load_order"]]
+    if not names or len(names) != len({n.lower() for n in names}):
+        raise ValueError("Inconsistent snapshot load order")
+    files = manifest["files"]
+    if set(names) != set(files) or not all(_valid_entry(e) for e in files.values()):
+        raise ValueError("Invalid snapshot file entries")
+    masters_map = manifest["masters"]
+    if not isinstance(masters_map, dict) or set(masters_map) != set(names):
+        raise ValueError("Invalid snapshot masters map")
+    for plugin_name, parents in masters_map.items():
+        if not isinstance(parents, list) or not all(
+            isinstance(p, str) and _plugin_name(p) in names for p in parents
+        ):
+            raise ValueError(f"Invalid masters for {plugin_name}")
+    return cfgmod.Profile(
+        names[-1],
+        root / "Data",
+        names,
+        files,
+        snapshot_id=requested,
+        load_order=names,
+        masters=masters_map,
+    )
+
+
+def snapshot_info(cfg: cfgmod.Config, snapshot_id: str | None = None) -> dict:
+    """Reproducible inventory of a snapshot (order, hashes, masters)."""
+    profile = snapshot_for(cfg, snapshot_id)
+    manifest_path = profile.data_path.parent / "manifest.json"
+    manifest = labgate.read(manifest_path)
+    return {
+        "snapshot_id": profile.snapshot_id,
+        "target": profile.target,
+        "load_order": profile.load_order,
+        "count": len(profile.load_order or []),
+        "masters": profile.masters,
+        "files": {name: {"sha256": entry["sha256"]} for name, entry in profile.entries.items()},
+        "instance": manifest.get("instance"),
+        "profile": manifest.get("profile"),
+        "source": manifest.get("source"),
+        "data": str(profile.data_path),
+        "manifest": str(manifest_path),
+    }
+
+
+def admit_snapshot(instance, profile, cfg: cfgmod.Config, *, data_dir: Path | None = None) -> dict:
+    """Publish a coherent copy of the *whole* effective load order.
+
+    Unlike :func:`admit` (closure of one target), this captures every enabled
+    plugin from ``plugins.txt`` (MO2) or every plugin in a Data folder, with
+    hashes and masters, as one identifiable snapshot.
+    """
+    labgate.check_product(cfg)
+    if data_dir is not None:
+        if instance or profile or not data_dir.is_dir():
+            raise ValueError("Use a Data folder or an MO2 instance and profile")
+        table = {
+            p.name.lower(): ("data", p)
+            for p in data_dir.iterdir()
+            if p.is_file() and p.suffix.lower() in (".esp", ".esm", ".esl")
+        }
+        load_order = load_order_from_data(table)
+        instance_name: str | None = None
+        profile_name: str | None = None
+        source = "data"
+    else:
+        if not instance or not profile:
+            raise ValueError("--mo2 requires --profile")
+        view = read_instance(instance)
+        table = sources(view, profile)
+        load_order = validate_load_order(table, read_plugins_txt(view, profile))
+        instance_name = str(instance)
+        profile_name = profile
+        source = "mo2"
+    mutex = locks.ProcessMutex(locks.name_for(cfg.root))
+    if not mutex.acquire(locks.ADMISSION_TIMEOUT):
+        raise RuntimeError("Another admission is in progress")
+    try:
+        return _publish_snapshot(cfg, table, load_order, instance_name, profile_name, source)
+    finally:
+        mutex.release()
+
+
+def _publish_snapshot(cfg, table, load_order, instance_name, profile_name, source):
+    names = [_plugin_name(n) for n in load_order]
+    inputs = {n: table[n.lower()][1] for n in names}
+    original = {n: labgate.capture(path) for n, path in inputs.items()}
+    masters_map = _masters_map(table, names)
+    index = _snapshot_index(cfg)
+    previous = None
+    if index.get("last") in index["snapshots"]:
+        try:
+            previous = snapshot_for(cfg, index["last"])
+        except (ValueError, OSError, RuntimeError):
+            previous = None
+    reuse = (
+        previous is not None
+        and previous.load_order == names
+        and previous.masters == masters_map
+        and all(previous.entries[n]["sha256"] == original[n]["sha256"] for n in names)
+    )
+    with cfgmod.PendingFiles() as pending:
+        if previous is not None and reuse:
+            labgate.check_admitted(cfg, previous)
+            root = previous.data_path.parent
+            snapshot_id = previous.snapshot_id or root.name
+        else:
+            snapshot_id = uuid.uuid4().hex[:16]
+            root = cfg.root / "snapshots" / snapshot_id
+            pending.mkdir(root)
+            data = root / "Data"
+            pending.mkdir(data)
+            entries = {}
+            for name, src in inputs.items():
+                dst = data / name
+                with pending.open(dst) as output:
+                    digest = _copy(src, output)
+                if digest != original[name]["sha256"] or dst.samefile(src):
+                    raise labgate.IntegrityChanged(f"Invalid copy of {name}")
+                os.chmod(dst, stat.S_IREAD)
+                entries[name] = labgate.capture(dst)
+                if entries[name]["sha256"] != digest:
+                    raise labgate.IntegrityChanged(f"Copy changed: {name}")
+            copied = {n.lower(): ("copy", data / n) for n in names}
+            if (
+                load_order_from_data(copied) != names
+                and validate_load_order(copied, names) != names
+            ):
+                raise labgate.IntegrityChanged("Load order changed during snapshot")
+            labgate.check_admitted(
+                cfg,
+                cfgmod.Profile(
+                    names[-1],
+                    data,
+                    names,
+                    entries,
+                    snapshot_id=snapshot_id,
+                    load_order=names,
+                    masters=masters_map,
+                ),
+            )
+            pending.write_json(
+                root / "manifest.json",
+                {
+                    "snapshot_id": snapshot_id,
+                    "instance": instance_name,
+                    "profile": profile_name,
+                    "source": source,
+                    "load_order": names,
+                    "files": entries,
+                    "masters": masters_map,
+                },
+            )
+        if any(
+            labgate.signature(src) != original[n]["identity_size_mtime_links"]
+            for n, src in inputs.items()
+        ):
+            raise labgate.IntegrityChanged("Source changed during snapshot")
+        labgate.check_product(cfg)
+        manifest = root / "manifest.json"
+        index["snapshots"][snapshot_id] = {
+            "sha256": labgate.sha(manifest),
+            "profile": profile_name,
+            "instance": instance_name,
+        }
+        index["last"] = snapshot_id
+        temp = cfg.root / f"snapshots-{uuid.uuid4().hex}.tmp"
+        pending.write_json(temp, index)
+        pending.publish(temp, cfg.root / "snapshots.json", replace=True)
+    return {
+        "ok": True,
+        "snapshot_id": snapshot_id,
+        "load_order": names,
+        "count": len(names),
+        "copied": [] if reuse else names,
+        "reused": names if reuse else [],
+        "replaced": [] if previous is None or reuse else [previous.snapshot_id],
+        "data": str(root / "Data"),
+        "manifest": str(manifest),
+    }

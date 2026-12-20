@@ -370,6 +370,104 @@ begin
     end;
   end;
 end;
+
+{ Fill obj with the values of 'fields' (|-separated element paths) read from e.
+  Missing/unreadable paths become ''. Keys are the paths themselves, so the
+  Python side can diff versions field by field. }
+procedure XB_FillFields(e: IInterface; const fields: string; obj: TJsonObject);
+var
+  p: Integer;
+  rest, path: string;
+begin
+  rest := fields;
+  while Length(rest) > 0 do begin
+    p := Pos('|', rest);
+    if p > 0 then begin
+      path := Copy(rest, 1, p - 1);
+      rest := Copy(rest, p + 1, Length(rest) - p);
+    end else begin
+      path := rest;
+      rest := '';
+    end;
+    if Length(path) > 0 then begin
+      try
+        obj.S[path] := GetElementEditValues(e, path);
+      except
+        obj.S[path] := '';
+      end;
+    end;
+  end;
+end;
+
+{ One version of a record in the override chain. isWinner marks the version
+  that actually wins in the current load order (the last override, or the
+  master when there are no overrides). }
+procedure XB_AddVersion(e: IInterface; const fields: string; arr: TJsonArray; isWinner: Boolean);
+var
+  it: TJsonObject;
+begin
+  it := arr.AddObject;
+  it.S['file'] := GetFileName(GetFile(e));
+  it.S['formid'] := IntToHex(GetLoadOrderFormID(e), 8);
+  it.S['sig'] := Signature(e);
+  try
+    it.S['edid'] := EditorID(e);
+  except
+    it.S['edid'] := '';
+  end;
+  it.I['load_order'] := GetLoadOrder(GetFile(e));
+  it.B['is_winner'] := isWinner;
+  it.B['is_master'] := XB_Same(GetFileName(GetFile(MasterOrSelf(e))), GetFileName(GetFile(e)));
+  XB_FillFields(e, fields, it);
+end;
+
+{ Walks a signature group and emits only records that have at least one
+  override (OverrideCount > 0). Used by the conflict scanner: the winner's
+  field values plus the chain size are enough to decide what to inspect. }
+procedure XB_WalkConflicts(aGroup: IInterface; const sig, fields: string;
+  arr: TJsonArray; var n: Integer; limit: Integer);
+var
+  i: Integer;
+  r, m: IInterface;
+  s: string;
+  it: TJsonObject;
+begin
+  if not Assigned(aGroup) then Exit;
+  for i := 0 to ElementCount(aGroup) - 1 do begin
+    if n >= limit then Exit;
+    r := ElementByIndex(aGroup, i);
+    if Assigned(r) then begin
+      s := '';
+      try
+        s := Signature(r);
+      except
+        s := '';
+      end;
+      if s = sig then begin
+        m := MasterOrSelf(r);
+        if OverrideCount(m) > 0 then begin
+          it := arr.AddObject;
+          it.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
+          it.S['sig'] := s;
+          try
+            it.S['edid'] := EditorID(r);
+          except
+            it.S['edid'] := '';
+          end;
+          it.S['file'] := GetFileName(GetFile(r));
+          it.S['master_file'] := GetFileName(GetFile(m));
+          it.I['override_count'] := OverrideCount(m);
+          it.I['load_order'] := GetLoadOrder(GetFile(r));
+          XB_FillFields(r, fields, it);
+          Inc(n);
+        end;
+      end else begin
+        if s = 'GRUP' then
+          XB_WalkConflicts(r, sig, fields, arr, n, limit);
+      end;
+    end;
+  end;
+end;
 """
 
 TEMPLATE = r"""unit XBTask;
@@ -378,7 +476,7 @@ TEMPLATE = r"""unit XBTask;
 
 function Initialize: Integer;
 var
-  f, r, g, c, t, el: IInterface;
+  f, r, g, c, t, el, w: IInterface;
   i, j, n: Integer;
   arr: TJsonArray;
   it: TJsonObject;
@@ -572,4 +670,104 @@ def body_record(
         it.I['nodes'] := n;
       end;
     end;
+    """
+
+
+def body_conflict(
+    ident: str,
+    kind: str,
+    plugin: str,
+    fields: Iterable[tuple[str, str]] | None = None,
+    max_nodes: int = 400,
+) -> str:
+    """Full override chain for one record: master + overrides, winner marked.
+
+    The Python side diffs the per-version field values (identical / modified /
+    missing) so the console and MCP return the same report for the same
+    snapshot. ``max_nodes`` bounds the winner tree dump for context.
+    """
+    paths = [path for _key, path in (fields or [])]
+    field_spec = "|".join(paths)
+    lookup = (
+        f"XB_RecAny(f, {pliteral(ident)})"
+        if kind == "formid"
+        else f"XB_RecByEdidAny(f, {pliteral(ident)})"
+    )
+    return f"""
+    f := XB_File({pliteral(plugin)});
+    if Assigned(f) then begin
+      r := {lookup};
+      if Assigned(r) then begin
+        XB_R.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
+        XB_R.S['sig'] := Signature(r);
+        try
+          XB_R.S['edid'] := EditorID(r);
+        except
+          XB_R.S['edid'] := '';
+        end;
+        w := WinningOverride(MasterOrSelf(r));
+        XB_R.S['winner_file'] := GetFileName(GetFile(w));
+        XB_R.S['requested_file'] := {pliteral(plugin)};
+        XB_R.S['master_file'] := GetFileName(GetFile(MasterOrSelf(r)));
+        XB_R.I['override_count'] := OverrideCount(MasterOrSelf(r));
+        arr := XB_R.A['versions'];
+        if OverrideCount(MasterOrSelf(r)) = 0 then begin
+          XB_AddVersion(MasterOrSelf(r), {pliteral(field_spec)}, arr, True);
+        end else begin
+          XB_AddVersion(MasterOrSelf(r), {pliteral(field_spec)}, arr, False);
+          for i := 0 to OverrideCount(MasterOrSelf(r)) - 1 do begin
+            XB_AddVersion(OverrideByIndex(MasterOrSelf(r), i), {pliteral(field_spec)}, arr, i = OverrideCount(MasterOrSelf(r)) - 1);
+          end;
+        end;
+        XB_R.I['version_count'] := OverrideCount(MasterOrSelf(r)) + 1;
+        XB_R.B['has_conflict'] := OverrideCount(MasterOrSelf(r)) > 0;
+        n := 0;
+        XB_Dump(w, XB_R.A['winner_tree'], n, {int(max_nodes)});
+        XB_R.I['winner_nodes'] := n;
+      end;
+    end;
+    """
+
+
+def body_conflicts_scan(
+    signature: str,
+    plugin: str,
+    limit: int = 100,
+    fields: Iterable[tuple[str, str]] | None = None,
+) -> str:
+    """All records of ``signature`` that have at least one override."""
+    paths = [path for _key, path in (fields or [])]
+    field_spec = "|".join(paths)
+    return f"""
+    f := XB_File({pliteral(plugin)});
+    if Assigned(f) then begin
+      arr := XB_R.A['conflicts'];
+      n := 0;
+      g := GroupBySignature(f, {pliteral(signature)});
+      if Assigned(g) then begin
+        XB_WalkConflicts(g, {pliteral(signature)}, {pliteral(field_spec)}, arr, n, {int(limit)});
+        XB_R.I['count'] := n;
+      end else
+        XB_Fail('no group ' + {pliteral(signature)} + ' in ' + {pliteral(plugin)});
+    end;
+    """
+
+
+def body_load_order() -> str:
+    """Effective load order as seen by the engine (FileCount order)."""
+    return r"""
+    arr := XB_R.A['load_order'];
+    for i := 0 to FileCount - 1 do begin
+      f := FileByIndex(i);
+      it := arr.AddObject;
+      it.S['name'] := GetFileName(f);
+      it.I['load_order'] := GetLoadOrder(f);
+      it.B['esm'] := GetIsESM(f);
+      it.I['records'] := RecordCount(f);
+      it.I['masters'] := MasterCount(f);
+      for j := 0 to MasterCount(f) - 1 do
+        it.A['master_list'].Add(GetFileName(MasterByIndex(f, j)));
+    end;
+    XB_R.I['file_count'] := FileCount;
+    XB_R.S['data_path'] := DataPath;
     """
