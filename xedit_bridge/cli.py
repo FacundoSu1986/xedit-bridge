@@ -1,0 +1,164 @@
+"""Command line front-end: `xedit ...`."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from . import config as cfgmod
+from . import safety
+from .ops import Ops
+from .runner import RunResult
+
+
+def _emit(result: RunResult, as_json: bool) -> int:
+    # Plugin text can carry terminal escapes or bidi tricks: strip them before
+    # anything reaches a terminal (no size cut here, a human is reading).
+    payload = {
+        "ok": result.ok,
+        "duration_s": round(result.duration, 2),
+        "session": str(result.session) if result.session else None,
+        "data": safety.sanitize(result.data),
+    }
+    errors = safety.sanitize(result.errors)
+    if errors:
+        payload["errors"] = errors
+    if as_json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        if result.ok:
+            print(json.dumps(payload["data"], indent=2, ensure_ascii=False))
+        else:
+            print("FAILED:", "; ".join(errors), file=sys.stderr)
+            tail = safety.clean_text("\n".join(result.log.strip().splitlines()[-12:]))
+            if tail:
+                print("--- log tail ---", file=sys.stderr)
+                print(tail, file=sys.stderr)
+    if not result.ok:
+        return 1
+    if result.data.get("authority") and not result.data.get("clean"):
+        return 3
+    return 0
+
+
+def _common_flags(parser: argparse.ArgumentParser, suppress: bool = False) -> None:
+    """Global flags accepted both before and after the sub-command."""
+    default = argparse.SUPPRESS if suppress else None
+    parser.add_argument("--config", default=default, help="path to config.json")
+    parser.add_argument("--profile", default=default, help="profile name")
+    parser.add_argument("--timeout", type=int, default=default, help="seconds")
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        default=argparse.SUPPRESS if suppress else False,
+        help="raw JSON envelope",
+    )
+
+
+def _sub(sub, name: str, help_text: str) -> argparse.ArgumentParser:
+    parser = sub.add_parser(name, help=help_text)
+    _common_flags(parser, suppress=True)
+    return parser
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="bridge.py",
+        description="Head-less SSEEdit/xEdit automation bridge",
+    )
+    _common_flags(parser)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    _sub(sub, "status", "show configuration and environment")
+    _sub(sub, "selftest", "run a trivial script and report the engine state")
+    _sub(sub, "plugins", "list loaded plugins")
+
+    q = _sub(sub, "query", "list records of a signature")
+    q.add_argument("signature")
+    q.add_argument("--plugin")
+    q.add_argument("--edid-like")
+    q.add_argument("--limit", type=int, default=100)
+    q.add_argument("--field", action="append", default=[], help="element path to include")
+
+    r = _sub(sub, "record", "dump a record element tree")
+    r.add_argument("ident", help="FormID (hex) or EditorID")
+    r.add_argument("--plugin")
+    r.add_argument("--max-nodes", type=int, default=400)
+
+    c = _sub(sub, "check", "run native CheckForErrors on an admitted plugin")
+    c.add_argument("--plugin")
+    c.add_argument("--max-errors", type=int, default=50)
+
+    setup = sub.add_parser("setup", help="prepare a private working copy of SSEEdit 4.1.5f")
+    setup.add_argument("--xedit", type=Path, required=True)
+
+    _sub(sub, "mcp", "run the MCP server on stdio")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+
+    if args.cmd == "mcp":
+        from .mcp_server import serve
+
+        return serve(args.config)
+
+    if args.cmd == "setup":
+        path = cfgmod.setup(args.xedit)
+        print(f"Configured: {path}")
+        return 0
+    cfg = cfgmod.load(Path(args.config) if args.config else None)
+    ops = Ops(cfg)
+    if args.cmd == "status":
+        print(json.dumps(safety.sanitize(cfg.status()), indent=2))
+        return 0
+
+    if args.cmd == "selftest":
+        return _emit(ops.selftest(args.profile, args.timeout), args.json)
+    if args.cmd == "plugins":
+        return _emit(ops.plugins(args.profile, args.timeout), args.json)
+    if args.cmd == "query":
+        fields = [(f, f) for f in args.field]
+        return _emit(
+            ops.query(
+                args.signature,
+                plugin=args.plugin,
+                edid_contains=args.edid_like,
+                limit=args.limit,
+                fields=fields,
+                profile=args.profile,
+                timeout=args.timeout,
+            ),
+            args.json,
+        )
+    if args.cmd == "record":
+        return _emit(
+            ops.record(
+                args.ident,
+                plugin=args.plugin,
+                max_nodes=args.max_nodes,
+                profile=args.profile,
+                timeout=args.timeout,
+            ),
+            args.json,
+        )
+    if args.cmd == "check":
+        return _emit(
+            ops.check(
+                plugin=args.plugin,
+                max_errors=args.max_errors,
+                profile=args.profile,
+                timeout=args.timeout,
+            ),
+            args.json,
+        )
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

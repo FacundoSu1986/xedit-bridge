@@ -1,0 +1,378 @@
+"""Ejecución de consultas de lectura en un proceso propio de SSEEdit."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import config as cfgmod
+from . import dialogs as dialog_policy
+from . import labgate, locks, pascal, procs, win32gui
+
+MINIMAL_INI = "[General]\nsLanguage=ENGLISH\n"
+
+
+@dataclass
+class RunResult:
+    ok: bool
+    data: dict = field(default_factory=dict)
+    log: str = ""
+    duration: float = 0.0
+    session: Path | None = None
+    returncode: int | None = None
+    error: str | None = None
+
+    @property
+    def errors(self) -> list[str]:
+        out = list(self.data.get("errors") or [])
+        if self.error:
+            out.insert(0, self.error)
+        return out
+
+
+class Bridge:
+    def __init__(self, cfg: cfgmod.Config):
+        self.cfg = cfg
+
+    def _prepare(self, profile: cfgmod.Profile) -> Path:
+        session = self.cfg.work_dir / "runs" / uuid.uuid4().hex[:16]
+        labgate.physical(session)
+        session.mkdir(parents=True, exist_ok=False)
+        for name in ("scripts", "settings", "backups", "temp", "saves", "ini", "cache"):
+            (session / name).mkdir()
+        (session / "plugins.txt").write_text(
+            "".join(f"*{n}\n" for n in profile.plugins), encoding="utf-8"
+        )
+        (session / "ini/game.ini").write_text(MINIMAL_INI, encoding="utf-8")
+        return session
+
+    def run(self, body: str, profile: cfgmod.Profile, timeout: int | None = None) -> RunResult:
+        mutex = locks.ProcessMutex(locks.name_for(profile.data_path))
+        try:
+            timeout = self.cfg.bound_timeout(timeout)
+            if not mutex.acquire(timeout + 60):
+                raise RuntimeError("Audit directory busy")
+            session = self._prepare(profile)
+            with labgate.transaction(self.cfg, profile, session / "integrity") as observed:
+                return self._run_locked(body, profile, timeout, session, observed)
+        except (ValueError, OSError, RuntimeError) as exc:
+            return RunResult(ok=False, error=str(exc))
+        finally:
+            mutex.release()
+
+    def _run_locked(self, body, profile, timeout, session, observed):
+        warnings: list[str] = []
+        run_id = session.name
+        out_json = session / "result.json"
+        task_pas = session / "scripts" / "XBTask.pas"
+        try:
+            source = pascal.render(body, str(out_json), run_id)
+            task_pas.write_text(source, encoding="ascii")
+        except (ValueError, UnicodeEncodeError) as exc:
+            return RunResult(
+                ok=False,
+                session=session,
+                error=f"task not generated: {exc}",
+            )
+
+        log = session / "run.log"
+        # NOTE: never add literal quotes here. subprocess quotes arguments for
+        # CreateProcess, and xEdit does not strip embedded quotes from -X:value.
+        cmd = [
+            str(self.cfg.xedit_exe),
+            self.cfg.game_flag,
+            "-autoload",
+            "-NoAutoMarkModified",
+            "-autoexit",
+            f"-script:{task_pas}",
+            f"-P:{session / 'plugins.txt'}",
+            f"-D:{profile.data_path}",
+            f"-S:{session / 'scripts'}",
+            f"-C:{session / 'cache'}",
+            f"-B:{session / 'backups'}",
+            f"-T:{session / 'temp'}",
+            f"-M:{session / 'settings'}",
+            f"-G:{session / 'saves'}",
+            f"-I:{session / 'ini' / 'game.ini'}",
+            f"-R:{log}",
+            "-nobuildrefs",
+        ]
+        (session / "cmd.txt").write_text(subprocess.list2cmdline(cmd), encoding="utf-8")
+
+        started = time.monotonic()
+        try:
+            proc, job = self._launch(cmd, warnings)
+        except OSError as exc:
+            return RunResult(ok=False, session=session, error=f"contained launch failed: {exc}")
+        stop = threading.Event()
+        seen: list[str] = []
+        try:
+            watcher = threading.Thread(
+                target=dialog_policy.watch, args=(proc.pid, stop, seen), daemon=True
+            )
+            watcher.start()
+        except Exception as exc:
+            stop.set()
+            try:
+                _kill(proc)
+            finally:
+                if job is not None:
+                    job.close()
+            return RunResult(
+                ok=False,
+                data={"clean": False, "check_complete": False},
+                session=session,
+                returncode=proc.returncode,
+                error=f"observer startup failed: {exc}",
+            )
+
+        # The result file is the completion signal: xEdit's own -autoexit is not
+        # reliable when the script aborts the per-record loop, so we close it.
+        timed_out = False
+        aborted = False
+        normal_close_requested = False
+        forced_close = False
+        dialogs: list[str] = []
+        deadline = started + timeout
+        try:
+            while True:
+                if observed is not None:
+                    observed.poll()
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    break
+                if proc.poll() is not None:
+                    break
+                if _settled(out_json):
+                    # Settlement includes a wait; completion must still meet
+                    # the execution deadline after that wait.
+                    timed_out = time.monotonic() >= deadline
+                    break
+                # A script that fails to compile never reaches -autoexit: the
+                # process stays alive with the main window open. Once the error
+                # dialog has been read and closed there is nothing left to wait for.
+                if any(event.startswith("fatal:") for event in list(seen)):
+                    aborted = True
+                    break
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    break
+                time.sleep(0.25)
+
+            if timed_out or not out_json.is_file():
+                try:
+                    dialogs = win32gui.dialog_text(proc.pid)
+                except Exception:
+                    dialogs = []
+        finally:
+            # Let xEdit persist its native log before using the kill fallback.
+            # Keep the watcher active: any save/error/unknown modal invalidates
+            # the run and will never be accepted to finish the shutdown.
+            try:
+                if (
+                    proc.poll() is None
+                    and out_json.is_file()
+                    and not timed_out
+                    and not any(e.startswith("fatal:") for e in seen)
+                ):
+                    normal_close_requested = win32gui.request_main_close(proc.pid)
+                    close_deadline = time.monotonic() + 3
+                    while proc.poll() is None and time.monotonic() < close_deadline:
+                        if any(e.startswith("fatal:") for e in seen):
+                            break
+                        time.sleep(0.05)
+            except Exception as exc:
+                seen.append(f"fatal: shutdown observation failed: {exc}")
+            stop.set()
+            try:
+                if proc.poll() is None:
+                    forced_close = True
+                    _kill(proc)
+            finally:
+                if job is not None:
+                    job.close()  # terminates anything still inside the job
+            watcher.join(timeout=2)
+            if watcher.is_alive():
+                seen.append("fatal: dialog watcher did not terminate")
+            if proc.poll() is None:
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    warnings.append(
+                        f"xEdit pid {proc.pid} did not terminate; it may still hold plugin locks"
+                    )
+        duration = time.monotonic() - started
+        dialogs = seen + dialogs
+
+        log_text = _read(log)
+        got_result = out_json.is_file()
+        data: dict = {}
+        for attempt in range(3):
+            if not out_json.is_file():
+                break
+            try:
+                parsed = json.loads(out_json.read_text(encoding="utf-8-sig"))
+                data = (
+                    parsed
+                    if isinstance(parsed, dict)
+                    else {"ok": False, "errors": ["result.json is not an object"]}
+                )
+                break
+            except (json.JSONDecodeError, OSError) as exc:
+                if attempt == 2:
+                    data = {"ok": False, "errors": [f"unreadable result.json: {exc}"]}
+                else:
+                    time.sleep(0.4)
+
+        sentinel_ok = data.get("run_id") == run_id and data.get("done") is True
+        data["shutdown"] = {
+            "normal_close_requested": normal_close_requested,
+            "forced": forced_close,
+            "native_log_present": bool(log_text),
+        }
+        if not log_text:
+            data["ok"] = False
+            data.setdefault("errors", []).append("native log missing; audit incomplete")
+        if forced_close:
+            data["ok"] = False
+            data["clean"] = False
+            data["check_complete"] = False
+            data.setdefault("errors", []).append("forced shutdown; audit incomplete")
+        if proc.returncode != 0:
+            data["ok"] = False
+            data["clean"] = False
+            data["check_complete"] = False
+            data.setdefault("errors", []).append(
+                f"abnormal or unconfirmed engine exit: {proc.returncode}; audit incomplete"
+            )
+        if got_result and data and not sentinel_ok and not data.get("errors"):
+            data["ok"] = False
+            data["errors"] = [
+                "result.json is not a completed result of this run (run_id/done sentinel missing)"
+            ]
+
+        run_ok = (
+            bool(data)
+            and bool(data.get("ok", False))
+            and not data.get("errors")
+            and sentinel_ok
+            and not timed_out
+            and not any(event.startswith("fatal:") for event in seen)
+        )
+
+        if seen and isinstance(data, dict):
+            data.setdefault("dialogs", list(seen))
+        if warnings:
+            data.setdefault("warnings", []).extend(warnings)
+
+        if timed_out:
+            return RunResult(
+                ok=False,
+                data=data,
+                log=log_text,
+                duration=duration,
+                session=session,
+                returncode=proc.returncode,
+                error=f"timeout after {timeout}s (process killed)"
+                + (f"; dialogs: {dialogs}" if dialogs else ""),
+            )
+        if not got_result:
+            reason = "xEdit produced no result.json (script failed to compile or run)"
+            if aborted:
+                reason = "audit aborted by dialog policy (dialog left untouched)"
+            return RunResult(
+                ok=False,
+                data=data,
+                log=log_text,
+                duration=duration,
+                session=session,
+                returncode=proc.returncode,
+                error=reason + (f"; dialogs: {dialogs}" if dialogs else ""),
+            )
+        return RunResult(
+            ok=run_ok and not data.get("errors"),
+            data=data,
+            log=log_text,
+            duration=duration,
+            session=session,
+            returncode=proc.returncode,
+            error=(
+                "audit aborted: " + "; ".join(event for event in seen if event.startswith("fatal:"))
+            )
+            if any(event.startswith("fatal:") for event in seen)
+            else None,
+        )
+
+    def _launch(
+        self, cmd: list[str], warnings: list[str]
+    ) -> tuple[subprocess.Popen, procs.KillOnCloseJob | None]:
+        """Start xEdit inside a kill-on-close Job Object (the only Popen here)."""
+        job = procs.KillOnCloseJob()
+        proc = None
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=str(self.cfg.xedit_exe.parent),
+                env={**os.environ, **self.cfg.environment()},
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                startupinfo=_minimized(),
+                creationflags=procs.CREATE_SUSPENDED,
+            )
+            job.assign(proc.pid)
+            procs.resume_primary_thread(proc.pid)
+        except BaseException:
+            if proc is not None:
+                _kill(proc)
+            job.close()
+            raise
+        return proc, job
+
+
+def _minimized() -> subprocess.STARTUPINFO | None:
+    if os.name != "nt":
+        return None
+    info = subprocess.STARTUPINFO()
+    info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    info.wShowWindow = 6  # SW_MINIMIZE
+    return info
+
+
+def _kill(proc: subprocess.Popen) -> None:
+    try:
+        proc.kill()
+        proc.wait(timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def _settled(path: Path) -> bool:
+    """True once the file exists and its size stopped changing."""
+    try:
+        if not path.is_file():
+            return False
+        size = path.stat().st_size
+        if size <= 0:
+            return False
+        time.sleep(0.3)
+        return path.is_file() and path.stat().st_size == size
+    except OSError:
+        return False
+
+
+def _read(path: Path) -> str:
+    if not path.is_file():
+        return ""
+    raw = path.read_bytes()
+    for enc in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("latin-1", errors="replace")

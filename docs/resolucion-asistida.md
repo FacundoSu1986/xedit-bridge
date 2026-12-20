@@ -1,0 +1,67 @@
+# Plan de resolución asistida de conflictos
+
+**Propuesta posterior al auditor 1.1.0 · Skyrim SE/AE · Windows · MO2**
+
+El usuario elige qué valores conservar en un registro que varios plugins modifican. El bridge muestra el efecto esperado de cada elección, crea un ESP separado y comprueba los valores que realmente ganan al recargarlo. La versión 1.1.0 sigue disponible como auditor de solo lectura.
+
+## Ejemplo que define la primera entrega
+
+Un arma de `Base.esm` tiene daño 10 y valor 100. En el orden de carga `Base.esm → A.esp → B.esp`, A cambia el daño y B cambia el valor. Ambos plugins son válidos para `CheckForErrors`.
+
+| Campo del mismo registro WEAP | Base | A | B, ganador actual | Elección | Resultado esperado |
+| --- | ---: | ---: | ---: | --- | ---: |
+| Daño | 10 | 15 | 10 | Conservar A | 15 |
+| Valor | 100 | 100 | 140 | Conservar B | 140 |
+
+La previsualización debe mostrar un solo cambio respecto del ganador. Tras la aprobación, el ESP contiene un override de ese registro. Se carga al final en la copia de prueba. La lectura posterior debe confirmar daño 15, valor 140 y el resto de campos idénticos a B. Una prueba invierte el orden de A y B y exige recalcular el ganador.
+
+## Alcance y esfuerzo
+
+Estimación de **10 a 15 días de trabajo de una persona** para el primer recorrido completo. Incluye consola, consultas por MCP y pruebas reales con SSEEdit 4.1.5f. Supone un perfil pequeño de MO2 y archivos propios de prueba. Una interfaz gráfica, soporte para otros motores y reglas por familias complejas requieren estimaciones aparte.
+
+| Etapa | Esfuerzo | Resultado verificable |
+| --- | ---: | --- |
+| 1. Capturar el perfil | 2–3 días | Inventario reproducible de plugins activos, versiones, masters, orden efectivo y SHA-256. |
+| 2. Comparar registros | 2–3 días | Informe con todas las versiones de un registro, ganador y diferencias por campo. |
+| 3. Preparar decisiones | 1–2 días | Propuesta reproducible y revisable con las elecciones del usuario y su alcance exacto. |
+| 4. Exportar un parche | 3–4 días | ESP nuevo y comprobado en una carpeta de salida elegida por el usuario. |
+| 5. Aceptación | 2–3 días | Reapertura, comprobación semántica, pruebas de fallos y ejemplos de uso. |
+
+### 1. Separar prioridad de archivos y orden de plugins
+
+- Reutilizar el lector MO2 y el parser de masters de `admission.py`. La precedencia de `overwrite`, mods y `Data` decide qué archivo físico aporta cada nombre.
+- Leer los plugins habilitados y su orden del perfil, contrastar `plugins.txt`, `loadorder.txt` cuando corresponda y la lista que cargó SSEEdit. Incluir masters implícitos y plugins ligeros. Ante datos inconsistentes, identificar el archivo o la posición en disputa y bloquear la exportación.
+- Armar una copia coherente de todo el conjunto. Las admisiones individuales actuales pueden provenir de perfiles o instantes distintos. Registrar la instancia, el perfil, los hashes y el orden como una instantánea identificable.
+- Probar un mod desactivado, dos archivos homónimos, un master ausente, un ciclo, un cambio de perfil durante la copia y un plugin ESL. Comparar el orden resultante con una sesión de referencia iniciada desde MO2.
+
+### 2. Mostrar quién gana y qué se pierde
+
+Usar scripts de lectura fijos de xEdit para recorrer la cadena de overrides. Identificar un registro por plugin que lo define y FormID local, y mostrar la firma y el FormID de la sesión como contexto. Resolver las referencias con la tabla de masters de cada versión, incluidos los identificadores ligeros FE. Dos archivos pueden tener el mismo ID local para registros distintos.
+
+El primer inspector muestra la cadena completa, el ganador real y el valor por plugin. Distingue valores ausentes, idénticos, modificados y eliminados. Los overrides idénticos se pueden filtrar. Un límite de tiempo, un registro ilegible o una respuesta recortada dejan el análisis incompleto y bloquean la propuesta afectada.
+
+**Criterio de avance.** El ejemplo anterior y una cadena de tres overrides coinciden campo por campo con la vista de SSEEdit. La consola y MCP devuelven el mismo informe para la misma instantánea.
+
+### 3. Elegir y previsualizar
+
+El primer conjunto permitido incluye los campos numéricos de daño y valor de `WEAP`. Cada decisión identifica instantánea, registro, ruta de campo, plugin fuente, valor anterior y valor elegido. Partir del registro ganador conserva los campos que el usuario dejó sin tocar. Si todas las decisiones coinciden con el ganador, informar que el parche sería vacío.
+
+Los conflictos de NPC, quests, diálogos, navmeshes, listas niveladas, registros eliminados, scripts, referencias nuevas y arrays quedan disponibles para diagnóstico manual. Cada familia necesita reglas y ejemplos propios antes de incorporarse al exportador.
+
+Mostrar el resumen, las dependencias previstas y la ruta de salida. Vincular la confirmación humana al hash de la propuesta completa. El usuario puede cancelar, revisar otra vez o aprobar desde la consola. MCP expone el análisis y la propuesta en modo lectura. La operación de exportar se invoca localmente.
+
+### 4. Construir y validar el ESP
+
+1. Volver a comprobar las entradas, el orden y la propuesta aprobada. Cualquier cambio invalida la aprobación.
+2. Crear un ESP con nombre nuevo en un directorio temporal privado. Resolver sus masters con xEdit. Copiar el ganador como override y aplicar solo las decisiones permitidas, con tipos y límites comprobados.
+3. Abrir una segunda sesión de SSEEdit con el mismo orden y el parche al final. Confirmar que el parche gana, que incluye exactamente los registros previstos y que los campos ajenos a la propuesta conservan sus valores. Comparar identidades de referencias una vez resueltas.
+4. Ejecutar `CheckForErrors` sobre el parche. Exigir un chequeo completo, cero errores y verificación de integridad de las fuentes. Guardar un informe que distinga la comprobación de valores y el chequeo nativo.
+5. Publicar el archivo recién validado en una carpeta independiente mediante una operación que falle si el nombre ya existe. Adjuntar su hash y el orden requerido. El usuario decide cuándo incorporarlo a MO2 y puede desactivarlo desde el gestor.
+
+### 5. Aceptación y orden de entrega
+
+- **Inspector primero.** Comprobar con fixtures sintéticos y SSEEdit real los órdenes normal e invertido, overrides idénticos, masters reordenados, plugins ligeros y dos plugins con el mismo ID local. Etiquetar los casos ambiguos.
+- **Exportador después.** Probar el ejemplo del arma, rechazo del usuario, propuesta obsoleta, destino ocupado, operación concurrente, cierre forzado, falta de espacio, parche con master incorrecto y un valor alterado aunque el chequeo nativo dé limpio. Los fallos deben dejar la salida sin publicar y permitir un reintento.
+- **Regresión del auditor.** Enumerar las herramientas de lectura, verificar que la vía MCP rechace toda escritura y repetir las auditorías limpia, con hallazgo e incompleta. Comparar hashes de los originales y de la configuración de MO2 antes y después. Conservar localmente los informes de validación y publicar solo ejemplos sintéticos.
+
+La primera versión asistida queda lista cuando otra persona puede reproducir el ejemplo desde una instalación nueva y verificar los dos valores en SSEEdit. El efecto dentro de Skyrim requiere una prueba de juego separada.

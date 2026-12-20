@@ -1,0 +1,573 @@
+"""Pascal task generation for the xEdit scripting engine.
+
+Every task is a self-contained unit (``XBTask.pas``) that xEdit compiles with its
+embedded JvInterpreter and runs head-less via ``-script:`` + ``-autoexit``.
+
+Two hard rules learned from the interpreter:
+
+* it has no string indexing (``s[i]``) and no ``Char`` arithmetic, so every
+  character operation goes through ``Pos``/``Copy``;
+* it reads the script file as ANSI (CP1252), so any non-ASCII byte written to
+  the ``.pas`` is silently mangled. Every user string is therefore emitted as
+  pure ASCII using ``#NNN`` char literals (see :func:`pliteral`).
+"""
+
+from __future__ import annotations
+
+from typing import Iterable
+
+PRELUDE = r"""
+const
+  XB_OUT = @OUT@;
+
+  XB_RUN_ID = @RUNID@;
+
+  XB_UP = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  XB_LO = 'abcdefghijklmnopqrstuvwxyz';
+  XB_HEXDIGITS = '0123456789ABCDEF';
+
+var
+  XB_Root: TJsonObject;
+
+
+function XB_R: TJsonObject;
+begin
+  if not Assigned(XB_Root) then begin
+    XB_Root := TJsonObject.Create;
+    XB_Root.B['ok'] := True;
+    XB_Root.S['run_id'] := XB_RUN_ID;
+  end;
+  Result := XB_Root;
+end;
+
+procedure XB_Fail(const msg: string);
+begin
+  XB_R.B['ok'] := False;
+  XB_R.A['errors'].Add(msg);
+end;
+
+function XB_Lower(const s: string): string;
+var
+  i, p: Integer;
+  c, r: string;
+begin
+  r := '';
+  for i := 1 to Length(s) do begin
+    c := Copy(s, i, 1);
+    p := Pos(c, XB_UP);
+    if p > 0 then
+      r := r + Copy(XB_LO, p, 1)
+    else
+      r := r + c;
+  end;
+  Result := r;
+end;
+
+function XB_Upper(const s: string): string;
+var
+  i, p: Integer;
+  c, r: string;
+begin
+  r := '';
+  for i := 1 to Length(s) do begin
+    c := Copy(s, i, 1);
+    p := Pos(c, XB_LO);
+    if p > 0 then
+      r := r + Copy(XB_UP, p, 1)
+    else
+      r := r + c;
+  end;
+  Result := r;
+end;
+
+function XB_Same(const a, b: string): Boolean;
+begin
+  Result := XB_Lower(a) = XB_Lower(b);
+end;
+
+function XB_Hex(const s: string): Cardinal;
+var
+  i, p: Integer;
+  t, c: string;
+begin
+  Result := 0;
+  t := XB_Upper(s);
+  if Copy(t, 1, 1) = '$' then
+    t := Copy(t, 2, Length(t) - 1);
+  if Copy(t, 1, 2) = '0X' then
+    t := Copy(t, 3, Length(t) - 2);
+  for i := 1 to Length(t) do begin
+    c := Copy(t, i, 1);
+    p := Pos(c, XB_HEXDIGITS);
+    if p = 0 then begin
+      Result := 0;
+      Exit;
+    end;
+    Result := Result * 16;
+    Result := Result + (p - 1);
+  end;
+end;
+
+function XB_File(const name: string): IInterface;
+var
+  i: Integer;
+begin
+  Result := nil;
+  for i := 0 to FileCount - 1 do
+    if XB_Same(GetFileName(FileByIndex(i)), name) then begin
+      Result := FileByIndex(i);
+      Exit;
+    end;
+  XB_Fail('plugin not loaded: ' + name);
+end;
+
+{ Digits of a FormID literal once '$' / '0x' are removed. }
+function XB_HexBody(const s: string): string;
+var
+  t: string;
+begin
+  t := XB_Upper(s);
+  if Copy(t, 1, 1) = '$' then
+    t := Copy(t, 2, Length(t) - 1);
+  if Copy(t, 1, 2) = '0X' then
+    t := Copy(t, 3, Length(t) - 2);
+  Result := t;
+end;
+
+function XB_IsHex(const s: string): Boolean;
+var
+  i: Integer;
+  t: string;
+begin
+  t := XB_HexBody(s);
+  Result := (Length(t) >= 1) and (Length(t) <= 8);
+  for i := 1 to Length(t) do
+    if Pos(Copy(t, i, 1), XB_HEXDIGITS) = 0 then
+      Result := False;
+end;
+
+{ The version of a record that aFile owns: aFile's own definition or, failing
+  that, its override of the record. nil when aFile has no version of it. }
+function XB_OverrideIn(aFile, base: IInterface): IInterface;
+var
+  m, o: IInterface;
+  i: Integer;
+begin
+  Result := nil;
+  m := MasterOrSelf(base);
+  if XB_Same(GetFileName(GetFile(m)), GetFileName(aFile)) then begin
+    Result := m;
+    Exit;
+  end;
+  for i := 0 to OverrideCount(m) - 1 do begin
+    o := OverrideByIndex(m, i);
+    if XB_Same(GetFileName(GetFile(o)), GetFileName(aFile)) then begin
+      Result := o;
+      Exit;
+    end;
+  end;
+end;
+
+{ Record DEFINED by aFile, from its file-local id (the 6 digits of
+  plugin:000804).
+
+  Inside a plugin the prefix of its own records is its master count, so the
+  file-space FormID is MasterCount * 2^24 + local. FileFormIDtoLoadOrderFormID
+  maps that to the load-order FormID (05xxxxxx, or FExxxxxx for light plugins),
+  so nothing here depends on the load-order index or on the ESL layout.
+  (Passing the bare local id would mean "master #0", i.e. Skyrim.esm: that was
+  the old mistake.) The record found is re-checked against the file and against
+  the file-space FormID, so an id that also exists in a lower plugin can never be
+  returned for aFile. }
+function XB_ResolveLocal(aFile: IInterface; lid: Cardinal): IInterface;
+var
+  want, lo: Cardinal;
+  r: IInterface;
+begin
+  Result := nil;
+  want := (MasterCount(aFile) * 16777216) + lid;
+  lo := FileFormIDtoLoadOrderFormID(aFile, want);
+  r := RecordByFormID(aFile, lo, True);
+  if Assigned(r) then
+    if XB_Same(GetFileName(GetFile(r)), GetFileName(aFile)) and (FormID(r) = want) then
+      Result := r;
+end;
+
+{ Resolve a FormID literal to a record for aFile.
+
+    1-6 digits  file-local id: a record DEFINED by aFile (000804, 0x804, $804)
+    8 digits    absolute load-order FormID (05000804, $FE000800); when the record
+                lives in another plugin, aFile's override of it is returned
+    7 digits    rejected (ambiguous)
+
+  strict = True is for anything that writes or copies: the result is always a
+  record owned by aFile, otherwise it fails. strict = False (read-only) may
+  return the record from the plugin that defines it; callers report that. }
+function XB_ResolveIn(aFile: IInterface; const hex: string; strict: Boolean): IInterface;
+var
+  fid: Cardinal;
+  digits: Integer;
+  r, o: IInterface;
+  want, got: string;
+begin
+  Result := nil;
+  want := GetFileName(aFile);
+  if not XB_IsHex(hex) then begin
+    XB_Fail('invalid FormID: ' + hex);
+    Exit;
+  end;
+  digits := Length(XB_HexBody(hex));
+  if digits = 7 then begin
+    XB_Fail('ambiguous FormID ' + hex + ': use 6 digits (local id) or 8 digits (load-order FormID)');
+    Exit;
+  end;
+  fid := XB_Hex(hex);
+  if digits < 7 then begin
+    r := XB_ResolveLocal(aFile, fid);
+    if not Assigned(r) then
+      XB_Fail('record not found in ' + want + ': local id ' + hex)
+    else
+      Result := r;
+    Exit;
+  end;
+  r := RecordByFormID(aFile, fid, True);
+  if not Assigned(r) then begin
+    XB_Fail('record not found: ' + hex);
+    Exit;
+  end;
+  got := GetFileName(GetFile(r));
+  if XB_Same(got, want) then begin
+    Result := r;
+    Exit;
+  end;
+  o := XB_OverrideIn(aFile, r);
+  if Assigned(o) then begin
+    Result := o;
+    Exit;
+  end;
+  if strict then
+    XB_Fail('record ' + hex + ' belongs to ' + got + ', not ' + want +
+      ' (no override there) - refusing to edit it (create an override first)')
+  else
+    Result := r;
+end;
+
+{ Read-only lookup: may return a record owned by another plugin. }
+function XB_RecAny(aFile: IInterface; const hex: string): IInterface;
+begin
+  Result := XB_ResolveIn(aFile, hex, False);
+end;
+
+{ Lookup for every write/copy path: the record is always owned by aFile. }
+function XB_RecStrict(aFile: IInterface; const hex: string): IInterface;
+begin
+  Result := XB_ResolveIn(aFile, hex, True);
+end;
+
+function XB_RecByEdidAny(aFile: IInterface; const edid: string): IInterface;
+begin
+  Result := RecordByEditorID(aFile, edid);
+  if not Assigned(Result) then
+    XB_Fail('editor id not found: ' + edid);
+end;
+
+function XB_RecByEdid(aFile: IInterface; const edid: string): IInterface;
+begin
+  Result := RecordByEditorID(aFile, edid);
+  if not Assigned(Result) then
+    XB_Fail('editor id not found: ' + edid)
+  else if not XB_Same(GetFileName(GetFile(Result)), GetFileName(aFile)) then begin
+    XB_Fail('record ' + edid + ' belongs to ' + GetFileName(GetFile(Result)) +
+      ', not ' + GetFileName(aFile));
+    Result := nil;
+  end;
+end;
+
+procedure XB_Dump(e: IInterface; arr: TJsonArray; var count: Integer; maxn: Integer);
+var
+  i: Integer;
+  it: TJsonObject;
+  c: IInterface;
+  v: string;
+begin
+  if count >= maxn then Exit;
+  it := arr.AddObject;
+  try
+    it.S['p'] := Path(e);
+  except
+    it.S['p'] := '';
+  end;
+  try
+    it.S['n'] := Name(e);
+  except
+    it.S['n'] := '';
+  end;
+  try
+    v := GetEditValue(e);
+  except
+    v := '';
+  end;
+  it.S['v'] := v;
+  Inc(count);
+  if ElementCount(e) > 0 then
+    for i := 0 to ElementCount(e) - 1 do begin
+      c := ElementByIndex(e, i);
+      if Assigned(c) then XB_Dump(c, arr, count, maxn);
+    end;
+end;
+
+{ Walks a signature group, descending into block/sub-block groups (interior
+  cells live two levels down). 'fields' is a |-separated list of element paths
+  that become keys of each emitted object. 'filter' is a lower-case substring
+  matched against the EditorID. }
+procedure XB_WalkGroup(aGroup: IInterface; const sig, filter, fields: string;
+  arr: TJsonArray; var n: Integer; limit: Integer);
+var
+  i, p: Integer;
+  r: IInterface;
+  it: TJsonObject;
+  s, rest, path: string;
+begin
+  if not Assigned(aGroup) then Exit;
+  for i := 0 to ElementCount(aGroup) - 1 do begin
+    if n < limit then begin
+      r := ElementByIndex(aGroup, i);
+      if Assigned(r) then begin
+        s := '';
+        try
+          s := Signature(r);
+        except
+          s := '';
+        end;
+        if s = sig then begin
+          if (Length(filter) = 0) or (Pos(filter, XB_Lower(EditorID(r))) > 0) then begin
+            it := arr.AddObject;
+            it.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
+            it.S['sig'] := s;
+            it.S['edid'] := EditorID(r);
+            it.S['file'] := GetFileName(GetFile(r));
+            rest := fields;
+            while Length(rest) > 0 do begin
+              p := Pos('|', rest);
+              if p > 0 then begin
+                path := Copy(rest, 1, p - 1);
+                rest := Copy(rest, p + 1, Length(rest) - p);
+              end else begin
+                path := rest;
+                rest := '';
+              end;
+              if Length(path) > 0 then
+                it.S[path] := GetElementEditValues(r, path);
+            end;
+            Inc(n);
+          end;
+        end else begin
+          if s = 'GRUP' then
+            XB_WalkGroup(r, sig, filter, fields, arr, n, limit);
+        end;
+      end;
+    end;
+  end;
+end;
+"""
+
+TEMPLATE = r"""unit XBTask;
+
+@PRELUDE@
+
+function Initialize: Integer;
+var
+  f, r, g, c, t, el: IInterface;
+  i, j, n: Integer;
+  arr: TJsonArray;
+  it: TJsonObject;
+  sl: TStringList;
+  s, v: string;
+begin
+  Result := 1;
+  try
+@BODY@
+  except
+    on E: Exception do XB_Fail('unhandled exception: ' + E.Message);
+  end;
+  { Completion sentinel: the bridge only trusts a result that carries this run's
+    run_id AND done = true, so a half-written or foreign file is never a verdict. }
+  XB_R.B['done'] := True;
+  try
+    XB_R.SaveToFile(XB_OUT, False);
+  except
+    on E: Exception do begin
+      try
+        sl := TStringList.Create;
+        sl.Text := XB_R.ToJSON(False);
+        sl.SaveToFile(XB_OUT);
+        sl.Free;
+      except
+        on E2: Exception do ;
+      end;
+    end;
+  end;
+end;
+
+function Process(e: IInterface): Integer;
+begin
+  Result := 0;
+end;
+
+function Finalize: Integer;
+begin
+  Result := 0;
+end;
+
+end.
+"""
+
+
+def pliteral(value: str) -> str:
+    """Render *value* as a pure-ASCII Pascal string expression.
+
+    The interpreter reads the script as CP1252, so raw UTF-8 bytes are mangled
+    (``ñ`` became ``Ã±``). Anything outside printable ASCII is emitted as a
+    ``#NNN`` char literal, which the interpreter handles correctly. Characters
+    above U+00FF cannot be stored in the plugin encoding, so they are rejected
+    instead of silently corrupted.
+    """
+    text = "" if value is None else str(value)
+    parts: list[str] = []
+    buf: list[str] = []
+
+    def flush() -> None:
+        if buf:
+            parts.append("'" + "".join(buf) + "'")
+            buf.clear()
+
+    for ch in text:
+        code = ord(ch)
+        if 32 <= code <= 126:
+            buf.append("''" if ch == "'" else ch)
+        else:
+            if code > 255:
+                raise ValueError(
+                    f"character U+{code:04X} ({ch!r}) cannot be stored in the "
+                    "plugin encoding (CP1252)"
+                )
+            flush()
+            parts.append(f"#{code}")
+    flush()
+    if not parts:
+        return "''"
+    return " + ".join(parts)
+
+
+def _indent(text: str, spaces: int = 4) -> str:
+    pad = " " * spaces
+    return "\n".join(pad + line if line.strip() else line for line in text.splitlines())
+
+
+def render(body: str, out_path: str, run_id: str) -> str:
+    """La plantilla de lectura solo permite emitir el informe de esta sesión."""
+    prelude = PRELUDE.replace("@RUNID@", pliteral(run_id)).replace("@OUT@", pliteral(out_path))
+    return TEMPLATE.replace("@BODY@", _indent(body.strip(), 4)).replace(
+        "@PRELUDE@", prelude.strip()
+    )
+
+
+# --------------------------------------------------------------------------
+# task bodies
+# --------------------------------------------------------------------------
+
+
+def body_selftest() -> str:
+    return r"""
+    XB_R.S['engine'] := wbAppName + ' ' + IntToStr(wbVersionNumber);
+    XB_R.S['game'] := wbGameName;
+    XB_R.S['master'] := wbGameMasterEsm;
+    XB_R.S['data_path'] := DataPath;
+    XB_R.S['scripts_path'] := ScriptsPath;
+    XB_R.I['file_count'] := FileCount;
+    arr := XB_R.A['files'];
+    for i := 0 to FileCount - 1 do begin
+      f := FileByIndex(i);
+      it := arr.AddObject;
+      it.S['name'] := GetFileName(f);
+      it.I['records'] := RecordCount(f);
+    end;
+    XB_R.S['hex_roundtrip'] := IntToHex(XB_Hex('0A000801'), 8);
+    XB_R.S['lower_roundtrip'] := XB_Lower('AbC');
+    XB_R.B['json_ok'] := True;
+    """
+
+
+def body_plugins() -> str:
+    return r"""
+    arr := XB_R.A['plugins'];
+    for i := 0 to FileCount - 1 do begin
+      f := FileByIndex(i);
+      it := arr.AddObject;
+      it.S['name'] := GetFileName(f);
+      it.I['load_order'] := GetLoadOrder(f);
+      it.B['esm'] := GetIsESM(f);
+      it.I['records'] := RecordCount(f);
+      it.I['masters'] := MasterCount(f);
+      for j := 0 to MasterCount(f) - 1 do
+        it.A['master_list'].Add(GetFileName(MasterByIndex(f, j)));
+    end;
+    """
+
+
+def body_query(
+    signature: str,
+    plugin: str,
+    edid_contains: str | None = None,
+    limit: int = 100,
+    fields: Iterable[tuple[str, str]] | None = None,
+) -> str:
+    paths = [path for _key, path in (fields or [])]
+    field_spec = "|".join(paths)
+    filter_spec = (edid_contains or "").lower()
+    return f"""
+    f := XB_File({pliteral(plugin)});
+    if Assigned(f) then begin
+      arr := XB_R.A['records'];
+      n := 0;
+      g := GroupBySignature(f, {pliteral(signature)});
+      if Assigned(g) then begin
+        XB_WalkGroup(g, {pliteral(signature)}, {pliteral(filter_spec)}, {pliteral(field_spec)}, arr, n, {int(limit)});
+        XB_R.I['count'] := n;
+      end else
+        XB_Fail('no group ' + {pliteral(signature)} + ' in ' + {pliteral(plugin)});
+    end;
+    """
+
+
+def body_record(
+    ident: str,
+    kind: str,
+    plugin: str,
+    max_nodes: int = 400,
+) -> str:
+    lookup = (
+        f"XB_RecAny(f, {pliteral(ident)})"
+        if kind == "formid"
+        else f"XB_RecByEdidAny(f, {pliteral(ident)})"
+    )
+    return f"""
+    f := XB_File({pliteral(plugin)});
+    if Assigned(f) then begin
+      r := {lookup};
+      if Assigned(r) then begin
+        it := XB_R.A['record'].AddObject;
+        it.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
+        it.S['sig'] := Signature(r);
+        it.S['edid'] := EditorID(r);
+        it.S['file'] := GetFileName(GetFile(r));
+        it.S['requested_file'] := {pliteral(plugin)};
+        if not XB_Same(GetFileName(GetFile(r)), {pliteral(plugin)}) then
+          it.S['warning'] := 'record resolved in ' + GetFileName(GetFile(r)) +
+            ', not in ' + {pliteral(plugin)};
+        n := 0;
+        XB_Dump(r, it.A['tree'], n, {int(max_nodes)});
+        it.I['nodes'] := n;
+      end;
+    end;
+    """

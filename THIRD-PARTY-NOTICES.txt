@@ -1,0 +1,18 @@
+xEdit Bridge 1.1.0 — edición independiente de auditoría
+
+El paquete distribuye código fuente del bridge, pruebas sintéticas y documentación.
+El autor conserva la decisión sobre la licencia pública del código del bridge.
+
+Dependencias que aporta cada usuario
+
+- SSEEdit / xEdit, de ElminsterAU y el equipo de xEdit
+  https://github.com/TES5Edit/TES5Edit
+- Mod Organizer 2, opcional para leer perfiles
+  https://github.com/ModOrganizer2/modorganizer
+- Python para Windows
+  https://www.python.org/
+- Skyrim Special Edition / Anniversary Edition y los mods que se van a auditar
+
+Los ejecutables, los recursos del juego, los plugins y los datos de usuario
+pertenecen a sus respectivas instalaciones. El repositorio contiene las
+herramientas para crear las copias de trabajo en el equipo del usuario.
