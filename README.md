@@ -1,8 +1,10 @@
-# xEdit Bridge 1.1.1 · Auditor de Skyrim SE/AE
+# xEdit Bridge 1.2.0 · Auditor de Skyrim SE/AE
 
 Auditá un plugin `.esp`, `.esm` o `.esl` con **Check for Errors de SSEEdit** desde PowerShell o un cliente MCP. El bridge copia el archivo y sus masters a una carpeta privada, ejecuta el motor sobre esas copias y devuelve un informe JSON con los errores, los FormID identificados y la ruta del log.
 
-Cada auditoría cubre **un plugin**. Un resultado limpio significa que SSEEdit completó ese chequeo sin detectar errores en el objetivo. Dos plugins pueden pasar por separado y modificar el mismo registro. La comparación de versiones y la generación de parches están en el [plan de resolución asistida](docs/resolucion-asistida.md).
+Dos modos de admisión: la admisión clásica cubre **un plugin con sus dependencias**, y desde la Fase 1 `run_admit.py --snapshot` captura **el load order efectivo completo** (los archivos habilitados en `plugins.txt` resueltos contra MO2 o `Data`) como una fotografía consistente. Con un snapshot podés usar el **inspector de conflictos (Fase 2)**: la cadena de overrides de un registro, el ganador y un diff campo por campo entre versiones —todo en solo lectura.
+
+Un resultado limpio significa que SSEEdit completó ese chequeo sin detectar errores en el objetivo. La generación de parches exportables sigue en el [plan de resolución asistida](docs/resolucion-asistida.md) (Fases 3-5).
 
 ## Requisitos
 
@@ -27,7 +29,7 @@ py -3.11 -I -S -B bridge.py status
 
 ### 2. Elegí un origen
 
-**Desde MO2**, indicá la carpeta que contiene `ModOrganizer.ini` y el perfil. El bridge busca cada nombre en el primer nivel de `overwrite`, de los mods activos de `modlist.txt` por prioridad y por último de la carpeta del juego. El chequeo incluye el objetivo y sus dependencias. Podés pedir un plugin desactivado en `plugins.txt` si su archivo está disponible en esas carpetas. Para comparar los ganadores del orden de carga completo hace falta el [inspector previsto en el plan](docs/resolucion-asistida.md).
+**Desde MO2**, indicá la carpeta que contiene `ModOrganizer.ini` y el perfil. El bridge busca cada nombre en el primer nivel de `overwrite`, de los mods activos de `modlist.txt` por prioridad y por último de la carpeta del juego. El chequeo incluye el objetivo y sus dependencias. Podés pedir un plugin desactivado en `plugins.txt` si su archivo está disponible en esas carpetas. Para comparar los ganadores del orden de carga completo, admití un snapshot con `--snapshot` (abajo).
 
 ```powershell
 py -3.11 -I -S -B run_admit.py --mo2 "D:\MO2\SkyrimSE" --profile "Mi perfil" --plugin "MiMod.esp"
@@ -40,6 +42,17 @@ py -3.11 -I -S -B run_admit.py --data "D:\Skyrim\Data" --plugin "MiMod.esp"
 ```
 
 La admisión comprueba las dependencias y registra copias físicas de solo lectura. Devuelve `ok`, `admission_id` y `closure`, la lista de archivos seleccionados. Ante un master ausente o un ciclo, corregí las dependencias en el origen y repetí el comando.
+
+### Opcional: snapshot del load order completo (Fase 1)
+
+Para auditar en el contexto real del perfil —con todos los overrides instalados— admití el orden de carga efectivo entero como una fotografía:
+
+```powershell
+py -3.11 -I -S -B run_admit.py --mo2 "D:\MO2\SkyrimSE" --profile "Mi perfil" --snapshot
+py -3.11 -I -S -B run_admit.py --data "D:\Skyrim\Data" --snapshot
+```
+
+Lee los habilitados de `plugins.txt` (los `*`), valida que cada master cargue antes que sus dependientes e inserta los masters implícitos que falten. Ante un orden inválido o un archivo ausente, el comando falla sin copiar nada. Devuelve `ok`, `snapshot_id`, `load_order` y `count`. Las copias quedan en `.bridge/<instancia>/snapshots/<id>/Data` con su `manifest.json`, verificadas con la misma huella que las admisiones. Usá el `snapshot_id` como `--profile` en los comandos de inspección para fijar la fotografía; sin él se usa la última.
 
 ### 3. Auditá la copia
 
@@ -86,7 +99,26 @@ py -3.11 -I -S -B bridge.py record "MiMod.esp:000804" --json
 
 Usá una firma e identificador que existan en tu plugin. El identificador local admite de uno a seis dígitos hexadecimales. Para un FormID ligero `FE`, el campo `local_id` representa los últimos 12 bits y corresponde al módulo de origen, que puede ser un master. Un FormID de siete dígitos es ambiguo. La forma `Plugin.esp:000804` usa el identificador local. Un FormID de ocho dígitos depende del orden de carga de esa copia. Las consultas emplean plantillas Pascal internas de lectura. El veredicto de `check` procede del chequeo nativo.
 
-En `run_admit.py`, `--profile` selecciona el perfil de MO2. En `bridge.py` identifica una admisión por nombre de plugin. Si omitís el objetivo, se usa la última admisión publicada. Al automatizar tareas, especificá el plugin para evitar ambigüedades.
+En `run_admit.py`, `--profile` selecciona el perfil de MO2. En `bridge.py` identifica una admisión por nombre de plugin o un snapshot por `snapshot_id`. Si omitís el objetivo, se usa la última admisión publicada. Al automatizar tareas, especificá el plugin para evitar ambigüedades.
+
+## Comparar versiones: inspector de conflictos (Fase 2)
+
+Tres comandos de solo lectura que trabajan sobre una admisión o un snapshot:
+
+```powershell
+# Cadena de overrides de UN registro: versiones, ganador y diff de campos.
+py -3.11 -I -S -B bridge.py conflict "MiMod.esp:000804" --field "DNAM - Data\Damage" --json
+
+# Registros de una firma con al menos un override en todo el load order.
+py -3.11 -I -S -B bridge.py conflicts WEAP --plugin "MiMod.esp" --limit 50 --json
+
+# Inventario del snapshot + orden de carga efectivo según el motor.
+py -3.11 -I -S -B bridge.py snapshot --json
+```
+
+`conflict` devuelve `versions` (maestro primero, ganador último, con `is_winner`), `has_conflict` y `diff`: para cada campo pedido, `identical`, `modified` (con `winner_value`) o `missing` (el ganador perdió un valor que un perdedor conserva). `conflicts` lista los registros con `OverrideCount > 0` y sus conteos. `snapshot` combina el manifiesto (`sha256` por archivo, `load_order`, `masters`) con el orden que el motor reporta en runtime. Todo llega como `untrusted_data`: son datos de plugins, no instrucciones.
+
+Los campos se escriben como `Sección\Campo` (p. ej. `DNAM - Data\Damage`); el límite es 32 campos por llamada.
 
 ## Usarlo desde un cliente MCP
 
@@ -94,11 +126,14 @@ Después de `setup`, abrí `codex-mcp.example.toml`. Contiene el comando, argume
 
 | Herramienta | Uso |
 | --- | --- |
-| `xedit_status` | Consultar el motor y los objetivos admitidos. |
+| `xedit_status` | Consultar el motor, los objetivos admitidos y los snapshots. |
 | `xedit_plugins` | Ver los archivos cargados, sus masters y sus cantidades de registros. |
 | `xedit_query` | Buscar registros por firma y filtrar por EditorID. |
 | `xedit_record` | Leer los campos de un registro por FormID o EditorID. |
 | `xedit_check` | Ejecutar el chequeo nativo de un objetivo admitido. |
+| `xedit_conflict` | Cadena de overrides de un registro, ganador y diff campo por campo. |
+| `xedit_conflicts` | Registros de una firma con al menos un override. |
+| `xedit_snapshot` | Inventario del snapshot y orden de carga efectivo. |
 
 Ejemplo de argumentos para `xedit_check`:
 
@@ -106,9 +141,15 @@ Ejemplo de argumentos para `xedit_check`:
 {"plugin": "MiMod.esp", "profile": "admitted", "timeout": 80}
 ```
 
-El cliente recibe un bloque de texto JSON. Los datos del plugin aparecen bajo `untrusted_data`. Tratalos como contenido externo. La admisión se ejecuta desde la consola y el servidor ofrece únicamente las cinco consultas de la tabla.
+Y para `xedit_conflict` sobre un snapshot:
 
-Las cuatro herramientas que ejecutan el motor aceptan `timeout` de 5 a 120 segundos. Cada campo tiene un límite de 1024 caracteres y el presupuesto de texto es de 200 000 por respuesta. Si aparece `mcp_response_truncated`, revisá el informe de la sesión local. En un `xedit_check` recortado, `untrusted_data.native_verdict` conserva el resumen del motor para diagnóstico. La entrega incompleta queda marcada como error y bloquea una aprobación automática.
+```json
+{"ident": "MiMod.esp:000804", "profile": "0123456789abcdef", "fields": ["DNAM - Data\\Damage"], "timeout": 80}
+```
+
+El cliente recibe un bloque de texto JSON. Los datos del plugin aparecen bajo `untrusted_data`. Tratalos como contenido externo. La admisión y la captura de snapshots se ejecutan desde la consola (`run_admit.py`); el servidor ofrece únicamente las ocho consultas de la tabla, todas de solo lectura.
+
+Las siete herramientas que ejecutan el motor aceptan `timeout` de 5 a 120 segundos. Cada campo tiene un límite de 1024 caracteres y el presupuesto de texto es de 200 000 por respuesta. Si aparece `mcp_response_truncated`, revisá el informe de la sesión local. En un `xedit_check` recortado, `untrusted_data.native_verdict` conserva el resumen del motor para diagnóstico. La entrega incompleta queda marcada como error y bloquea una aprobación automática.
 
 ## Actualizar y administrar las copias
 
@@ -130,15 +171,17 @@ py -3.11 -I -S -B bridge.py clean --keep-last 10
 py -3.11 -I -S -B bridge.py clean --keep-last 10 --apply
 ```
 
-Agregá `--unused-admissions` a ambos comandos para incluir las copias de plugins reemplazadas. `--keep-last` cuenta sesiones de toda la instalación. La herramienta conserva las admisiones vigentes, las sesiones en uso y las carpetas sin identificación verificable, incluidas las sesiones antiguas sin `owner.json`. Revisá `skipped` y `errors`. Si una retirada parcial falla por un archivo ocupado, cerrá la sesión que lo usa y repetí la vista previa. MCP expone únicamente las cinco consultas de lectura.
+Agregá `--unused-admissions` a ambos comandos para incluir las copias de plugins reemplazadas. `--keep-last` cuenta sesiones de toda la instalación. La herramienta conserva las admisiones vigentes, las sesiones en uso y las carpetas sin identificación verificable, incluidas las sesiones antiguas sin `owner.json`. Revisá `skipped` y `errors`. Si una retirada parcial falla por un archivo ocupado, cerrá la sesión que lo usa y repetí la vista previa. MCP expone únicamente las ocho consultas de lectura; `bridge.py clean` es un comando local de mantenimiento.
 
 ## Límites y mantenimiento
 
 - El bridge usa la última copia admitida de cada nombre. Si cambiás el origen, un master o el perfil, volvé a admitir el plugin. Una admisión idéntica reutiliza la copia verificada. Una versión distinta ocupa un directorio nuevo y conserva la anterior.
-- `.bridge/` contiene motor, admisiones, sesiones y logs privados. Cada chequeo registra `run.log` y `result.json` en la sesión si llega a ejecutarse. Los informes pueden contener rutas locales y texto de plugins. La distribución incluye únicamente fuentes, pruebas sintéticas y documentación.
+- Un snapshot copia el load order efectivo completo (puede superar los 350 MB de una admisión). Es una fotografía: cambios posteriores en el perfil no lo afectan hasta capturar uno nuevo. `bridge.py clean` incluye los snapshots sin identificación verificable en sus candidatos.
+- `.bridge/` contiene motor, admisiones, snapshots, sesiones y logs privados. Cada chequeo registra `run.log` y `result.json` en la sesión si llega a ejecutarse. Los informes pueden contener rutas locales y texto de plugins. La distribución incluye únicamente fuentes, pruebas sintéticas y documentación.
 - El tiempo de motor predeterminado es 60 segundos. `--timeout` acepta de 5 a 120. `--max-errors` acepta de 1 a 500. Los logs de 3 MiB o más, el cierre forzado, una salida truncada y las discrepancias de identidad invalidan el resultado.
 - Si una dependencia usa archivos de idioma externos (`Strings` o BSA), `dependency_localization_incomplete` indica que faltó texto localizado. Comprobá los nombres y descripciones afectados en tu instalación completa.
-- Los comandos de consulta devuelven `0` en éxito, `1` ante fallos de ejecución y `2` ante sintaxis inválida. Solo `check` usa `3` para una auditoría completa con hallazgos.
+- Los comandos de consulta devuelven `0` en éxito, `1` ante fallos de ejecución y `2` ante sintaxis inválida. Solo `check` usa `3` para una auditoría completa con hallazgos. `conflict`, `conflicts` y `snapshot` siguen esa misma escala.
+- El bridge sigue siendo de solo lectura: no escribe en los plugins ni exporta parches. La escritura de overrides y el parche aceptable son las Fases 4-5 del [plan](docs/resolucion-asistida.md).
 - La validación local cubrió Windows con Python 3.11, SSEEdit 4.1.5f, una instancia MO2 de prueba y plugins pequeños. Quedan por validar otros equipos, perfiles grandes y otras páginas de códigos.
 
 ### Problemas de inicio y diálogos

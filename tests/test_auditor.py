@@ -194,12 +194,35 @@ class Instalacion(unittest.TestCase):
         )
         self.assertEqual(
             set(commands),
-            {"setup", "status", "plugins", "query", "check", "record", "mcp", "selftest", "clean"},
+            {
+                "setup",
+                "status",
+                "plugins",
+                "query",
+                "check",
+                "record",
+                "mcp",
+                "selftest",
+                "clean",
+                "conflict",
+                "conflicts",
+                "snapshot",
+                "admit-snapshot",
+            },
         )
         server = mcp_server.Server(str(self.app / "config.json"))
         self.assertEqual(
             {t["name"] for t in server.tools()},
-            {"xedit_status", "xedit_plugins", "xedit_query", "xedit_record", "xedit_check"},
+            {
+                "xedit_status",
+                "xedit_plugins",
+                "xedit_query",
+                "xedit_record",
+                "xedit_check",
+                "xedit_conflict",
+                "xedit_conflicts",
+                "xedit_snapshot",
+            },
         )
         self.assertTrue(all(t["annotations"]["readOnlyHint"] for t in server.tools()))
         for name in [
@@ -233,7 +256,7 @@ class Instalacion(unittest.TestCase):
         self.assertEqual(
             info["result"]["serverInfo"], {"name": "xedit-bridge", "version": __version__}
         )
-        self.assertEqual(len(tools["result"]["tools"]), 5)
+        self.assertEqual(len(tools["result"]["tools"]), 8)
 
     def test_carpeta_data_y_objetivo_explicito(self):
         cfg = self.preparar()
