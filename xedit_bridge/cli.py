@@ -100,7 +100,7 @@ def build_parser() -> argparse.ArgumentParser:
     cf.add_argument("--snapshot", help="snapshot id (default: last admission/snapshot)")
 
     cs = _sub(sub, "conflicts", "list records of a signature that have overrides")
-    cs.add_argument("--signature", required=True, help="4-char record signature, e.g. WEAP")
+    cs.add_argument("signature", help="4-char record signature, e.g. WEAP")
     cs.add_argument("--plugin")
     cs.add_argument("--limit", type=int, default=100)
     cs.add_argument("--field", action="append", default=[], help="element path to include")

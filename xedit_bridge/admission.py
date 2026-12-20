@@ -522,7 +522,17 @@ def validate_load_order(table: dict[str, tuple[str, Path]], plugins: list[str]) 
     for key in sorted(implicit):
         if key not in done:
             visit(table[key][1].name)
-    return effective
+
+    # The engine always loads the official masters before user plugins at
+    # runtime (observed against SSEEdit 4.1.5f), so promote the present CORE
+    # masters to the front in canonical order. Safe: an official master never
+    # depends on a user plugin, and every non-CORE entry already passed the
+    # "master before dependent" check.
+    core_keys = {c.lower() for c in CORE}
+    by_key = {n.lower(): n for n in effective}
+    front = [by_key[c.lower()] for c in CORE if c.lower() in by_key]
+    rest = [n for n in effective if n.lower() not in core_keys]
+    return front + rest
 
 
 def load_order_from_data(table: dict[str, tuple[str, Path]]) -> list[str]:

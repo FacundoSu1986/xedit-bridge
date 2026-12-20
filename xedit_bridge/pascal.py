@@ -476,7 +476,7 @@ TEMPLATE = r"""unit XBTask;
 
 function Initialize: Integer;
 var
-  f, r, g, c, t, el: IInterface;
+  f, r, g, c, t, el, w: IInterface;
   i, j, n: Integer;
   arr: TJsonArray;
   it: TJsonObject;
@@ -705,7 +705,8 @@ def body_conflict(
         except
           XB_R.S['edid'] := '';
         end;
-        XB_R.S['winner_file'] := GetFileName(GetFile(r));
+        w := WinningOverride(MasterOrSelf(r));
+        XB_R.S['winner_file'] := GetFileName(GetFile(w));
         XB_R.S['requested_file'] := {pliteral(plugin)};
         XB_R.S['master_file'] := GetFileName(GetFile(MasterOrSelf(r)));
         XB_R.I['override_count'] := OverrideCount(MasterOrSelf(r));
@@ -721,7 +722,7 @@ def body_conflict(
         XB_R.I['version_count'] := OverrideCount(MasterOrSelf(r)) + 1;
         XB_R.B['has_conflict'] := OverrideCount(MasterOrSelf(r)) > 0;
         n := 0;
-        XB_Dump(r, XB_R.A['winner_tree'], n, {int(max_nodes)});
+        XB_Dump(w, XB_R.A['winner_tree'], n, {int(max_nodes)});
         XB_R.I['winner_nodes'] := n;
       end;
     end;

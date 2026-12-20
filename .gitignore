@@ -21,6 +21,7 @@
 __pycache__/
 *.py[cod]
 .venv/
+.lintenv/
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/

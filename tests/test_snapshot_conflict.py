@@ -120,6 +120,25 @@ class LoadOrder(unittest.TestCase):
                 admission.read_plugins_txt(admission.read_instance(self.mo2.base), "P"),
             )
 
+    def test_core_anteponidos_en_orden_canonico(self):
+        # Perfil raro: un ESL habilitado antes de que Update.esm (implícito)
+        # aparezca. El motor carga los ESM oficiales primero en runtime.
+        self.mo2.put_game("RetreteVIP.esl", plugin(["Skyrim.esm"]))
+        self.mo2.put_game("Mod.esp", plugin(["Skyrim.esm", "Update.esm"]))
+        (self.mo2.base / "profiles" / "P" / "plugins.txt").write_text(
+            "\r\n".join([f"*{n}" for n in admission.CORE[:1]] + ["*RetreteVIP.esl", "*Mod.esp"])
+            + "\r\n",
+            encoding="utf-8",
+        )
+        order = admission.validate_load_order(
+            self.table(),
+            admission.read_plugins_txt(admission.read_instance(self.mo2.base), "P"),
+        )
+        self.assertEqual(order[0], "Skyrim.esm")
+        self.assertEqual(order[1], "Update.esm")
+        self.assertLess(order.index("Update.esm"), order.index("RetreteVIP.esl"))
+        self.assertLess(order.index("RetreteVIP.esl"), order.index("Mod.esp"))
+
     def test_data_folder_ordena_topologicamente(self):
         data = self.mo2.game / "Data"
         (data / "Base.esm").write_bytes(plugin(["Skyrim.esm"]))
@@ -149,11 +168,16 @@ class PascalConflict(unittest.TestCase):
             "OverrideCount",
             "OverrideByIndex",
             "XB_AddVersion",
+            "WinningOverride",
             "has_conflict",
             "winner_tree",
             "version_count",
         ):
             self.assertIn(token, body)
+        # winner_file / winner_tree must come from the winning override, not r.
+        self.assertNotIn("GetFileName(GetFile(r))", body)
+        self.assertIn("GetFileName(GetFile(w))", body)
+        self.assertIn("XB_Dump(w,", body)
         rendered = pascal.render(body, "out.json", "run123")
         self.assertTrue(rendered.isascii())
 
@@ -257,6 +281,70 @@ class OpsConflict(unittest.TestCase):
             self.assertFalse(self.api.conflicts("WEAP", limit=0).ok)
             self.assertFalse(self.api.conflicts("WEAP", fields=[("f", "x")] * 33).ok)
             run.assert_not_called()
+
+    def test_conflict_respeta_pinned_con_snapshot(self):
+        # Bug #2: the snapshot's target is the last plugin; an explicit
+        # plugin:localid pin must still win.
+        prof = Mock(
+            target="MORPHFORGE.esp",
+            snapshot_id="abc123",
+            load_order=["Skyrim.esm", "MORPHFORGE.esp"],
+        )
+        fake = RunResult(
+            True,
+            data={"versions": [{"file": "Skyrim.esm", "is_winner": True}], "has_conflict": False},
+        )
+        with (
+            patch.object(self.api, "_profile", return_value=prof),
+            patch.object(self.api.bridge, "run", return_value=fake) as run,
+        ):
+            result = self.api.conflict("Skyrim.esm:00012EB7", snapshot_id="abc123")
+        self.assertTrue(result.ok)
+        self.assertIn("XB_File('Skyrim.esm')", run.call_args.args[0])
+        # ...and conflicts honours --plugin the same way.
+        with (
+            patch.object(self.api, "_profile", return_value=prof),
+            patch.object(self.api.bridge, "run", return_value=RunResult(True, data={})) as run,
+        ):
+            self.assertTrue(self.api.conflicts("WEAP", plugin="Skyrim.esm").ok)
+        self.assertIn("XB_File('Skyrim.esm')", run.call_args.args[0])
+
+    def test_target_ausente_del_load_order_falla_sin_motor(self):
+        prof = Mock(
+            target="MORPHFORGE.esp",
+            snapshot_id="abc123",
+            load_order=["Skyrim.esm", "MORPHFORGE.esp"],
+        )
+        with (
+            patch.object(self.api, "_profile", return_value=prof),
+            patch.object(self.api.bridge, "run") as run,
+        ):
+            result = self.api.conflict("Fantasma.esp:000804")
+            scan = self.api.conflicts("WEAP", plugin="Fantasma.esp")
+        self.assertFalse(result.ok)
+        self.assertIn("load order", result.error)
+        self.assertFalse(scan.ok)
+        self.assertIn("load order", scan.error)
+        run.assert_not_called()
+
+
+class CliConflict(unittest.TestCase):
+    def test_conflicts_acepta_firma_posicional(self):
+        from xedit_bridge.cli import build_parser
+
+        parser = build_parser()
+        args = parser.parse_args(["conflicts", "WEAP"])
+        self.assertEqual(args.signature, "WEAP")
+        with self.assertRaises(SystemExit):
+            parser.parse_args(["conflicts"])
+
+    def test_conflict_acepta_ident_posicional(self):
+        from xedit_bridge.cli import build_parser
+
+        parser = build_parser()
+        args = parser.parse_args(["conflict", "Skyrim.esm:00012EB7", "--snapshot", "abc"])
+        self.assertEqual(args.ident, "Skyrim.esm:00012EB7")
+        self.assertEqual(args.snapshot, "abc")
 
 
 if __name__ == "__main__":

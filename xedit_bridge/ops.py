@@ -81,6 +81,19 @@ def parse_ident(ident: str, plugin: str | None = None) -> tuple[str | None, str,
     return plugin, "edid", ident
 
 
+def _target_for(prof, requested: str | None) -> str:
+    """Resolve which file the Pascal body must open for this operation.
+
+    A snapshot profile's ``target`` is just the last plugin of the load order
+    (good enough for ``check``), but ``conflict``/``conflicts`` must honour the
+    explicit ``--plugin`` / ``plugin:localid`` pin when one was given.
+    """
+    target = requested or prof.target
+    if prof.load_order and target.lower() not in {n.lower() for n in prof.load_order}:
+        raise ValueError(f"plugin not in this profile's load order: {target}")
+    return target
+
+
 def _validate_fields(fields: list[tuple[str, str]] | None) -> list[tuple[str, str]]:
     fields = list(fields or [])
     if len(fields) > MAX_FIELDS:
@@ -239,7 +252,7 @@ class Ops:
             pinned, kind, value = parse_ident(ident, _plugin_name(plugin))
             fields = _validate_fields(fields)
             prof = self._profile(profile, pinned, snapshot_id=snapshot_id)
-            target = prof.target
+            target = _target_for(prof, pinned)
         except ValueError as exc:
             return RunResult(ok=False, error=str(exc))
         body = pascal.body_conflict(value or ident, kind or "edid", target, fields, max_nodes)
@@ -269,7 +282,7 @@ class Ops:
             limit = _bounded("limit", limit, LIMIT_RANGE)
             fields = _validate_fields(fields)
             prof = self._profile(profile, plugin, snapshot_id=snapshot_id)
-            target = prof.target
+            target = _target_for(prof, _plugin_name(plugin))
         except ValueError as exc:
             return RunResult(ok=False, error=str(exc))
         body = pascal.body_conflicts_scan(signature.upper(), target, limit, fields)
