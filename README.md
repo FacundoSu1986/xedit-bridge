@@ -125,4 +125,8 @@ py -3.11 -B -m unittest discover -s tests -v
 
 La suite usa archivos sintéticos. GitHub Actions ejecuta la misma orden. Para validar con el motor, repetí el primer chequeo con un plugin conocido y contrastá el informe con SSEEdit. Las herramientas de desarrollo opcionales son `ruff check .`, `ruff format --check .` y `mypy xedit_bridge bridge.py run_admit.py run_mcp.py`.
 
+## Licencia
+
+Copyright © 2026 FacundoSu1986. El código fuente, las pruebas y la documentación originales del Bridge se distribuyen bajo la [Mozilla Public License 2.0](LICENSE).
+
 [Dependencias y distribución](THIRD-PARTY-NOTICES.txt) · [Plan de resolución asistida](docs/resolucion-asistida.md)
