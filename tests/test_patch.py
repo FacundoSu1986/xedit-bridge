@@ -413,9 +413,10 @@ class CuerposPascal(unittest.TestCase):
         self.assertTrue(body.isascii())
         for token in (
             "AddNewFileName",
-            "FileWriteToStream",
+            "FileWriteToStream(u, fs, 0)",
             "TFileStream",
             "fmCreate",
+            "finally",
             "wbCopyElementToFile",
             "ReportRequiredMasters",
             "AddMasters",

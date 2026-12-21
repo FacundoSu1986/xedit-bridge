@@ -790,7 +790,9 @@ def body_patch_create(
     copies the winning version as an override into a brand-new plugin, resolves
     the plugin's masters with xEdit itself, applies only the recorded
     decisions, and writes the result to ``out_path`` with ``FileWriteToStream``
-    (the SaveAs.pas pattern). The engine's own save prompt is never needed, so
+    (the SaveAs.pas pattern; wbScriptAdapter registers it with three
+    arguments -- ``0`` is ``rmNo``, writing the bytes without touching the
+    modified flag, exactly SaveAs.pas with ``aReset=False``). The engine's own save prompt is never needed, so
     the caller can terminate the session without a modal dialog.
     """
     lookup = (
@@ -845,8 +847,12 @@ def body_patch_create(
             XB_R.S['patch_name'] := {pliteral(patch_name)};
             XB_R.S['copy_source'] := GetFileName(GetFile(w));
             fs := TFileStream.Create({pliteral(out_path)}, fmCreate);
-            FileWriteToStream(u, fs);
-            fs.Free;
+            try
+              {{0 = rmNo: escribe los bytes sin tocar el flag modified.}}
+              FileWriteToStream(u, fs, 0);
+            finally
+              fs.Free;
+            end;
           end else
             XB_Fail('wbCopyElementToFile failed for ' + {pliteral(patch_name)});
         end else
