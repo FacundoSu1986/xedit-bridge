@@ -210,7 +210,9 @@ class Ops:
             max_nodes = _bounded("max_nodes", max_nodes, NODES_RANGE)
             pinned, kind, value = parse_ident(ident, _plugin_name(plugin))
             prof = self._profile(profile, pinned)
-            target = prof.target
+            # Mismo criterio que conflict/conflicts: el pin plugin:localid
+            # gana sobre el target por defecto del perfil snapshot.
+            target = _target_for(prof, pinned)
         except ValueError as exc:
             return RunResult(ok=False, error=str(exc))
         body = pascal.body_record(value or ident, kind or "edid", target, max_nodes)
