@@ -392,6 +392,74 @@ class Arboles(unittest.TestCase):
         self.assertTrue(any("original had" in d for d in diffs))
         self.assertEqual(patch_mod._tree_diffs(a, a), [])
 
+    def test_etiquetas_lstring_no_generan_falsos_positivos(self):
+        # Evidencia de la validación en SSEEdit real: la misma referencia
+        # renderiza el nombre real desde USSEP (no localizado) en el árbol
+        # original y el error de strings de Skyrim.esm en el parche.
+        orig = [
+            {
+                "p": "P.esp \\ WEAP \\ R \\ EITM",
+                "n": "EITM - Object Effect",
+                "v": (
+                    'DA08EbonyBladeTraditionalEnchantment "Ebony Blade Enchantment" [ENCH:0010FAF0]'
+                ),
+            }
+        ]
+        patch = [
+            {
+                "p": "P.esp \\ WEAP \\ R \\ EITM",
+                "n": "EITM - Object Effect",
+                "v": (
+                    "DA08EbonyBladeTraditionalEnchantment"
+                    ' "<Error: No strings file for lstring ID 00012606>"'
+                    " [ENCH:0010FAF0]"
+                ),
+            }
+        ]
+        self.assertEqual(
+            patch_mod._untouched_pairs(patch, "P.esp", []),
+            patch_mod._untouched_pairs(orig, "P.esp", []),
+        )
+        # Segunda pareja del informe: label de QUST en una propiedad VAD.
+        orig_q = [
+            {
+                "p": "P.esp \\ WEAP \\ R \\ F",
+                "n": "FormID",
+                "v": 'DA08 "The Whispering Door" [QUST:0004A37B]',
+            }
+        ]
+        patch_q = [
+            {
+                "p": "P.esp \\ WEAP \\ R \\ F",
+                "n": "FormID",
+                "v": ('DA08 "<Error: No strings file for lstring ID 00000363>" [QUST:0004A37B]'),
+            }
+        ]
+        self.assertEqual(
+            patch_mod._untouched_pairs(patch_q, "P.esp", []),
+            patch_mod._untouched_pairs(orig_q, "P.esp", []),
+        )
+
+    def test_referencias_distintas_siguen_detectandose(self):
+        orig = [{"p": "P.esp \\ WEAP \\ R \\ E", "n": "E", "v": 'Ench "Nombre" [ENCH:0010FAF0]'}]
+        patch = [{"p": "P.esp \\ WEAP \\ R \\ E", "n": "E", "v": 'Ench "Nombre" [ENCH:0010FAF1]'}]
+        diffs = patch_mod._tree_diffs(
+            patch_mod._untouched_pairs(patch, "P.esp", []),
+            patch_mod._untouched_pairs(orig, "P.esp", []),
+        )
+        self.assertTrue(diffs, "un FormID distinto debe seguir detectándose")
+
+    def test_textos_entre_comillas_no_se_normalizan(self):
+        # FULL es valor completo entre comillas: una diferencia real de texto
+        # no puede esconderse detrás de la normalización de etiquetas.
+        orig = [{"p": "P.esp \\ WEAP \\ R \\ FULL", "n": "FULL", "v": '"Espada de hierro"'}]
+        patch = [{"p": "P.esp \\ WEAP \\ R \\ FULL", "n": "FULL", "v": '"Espada acero"'}]
+        diffs = patch_mod._tree_diffs(
+            patch_mod._untouched_pairs(patch, "P.esp", []),
+            patch_mod._untouched_pairs(orig, "P.esp", []),
+        )
+        self.assertTrue(diffs)
+
     def test_valores_numericos_se_comparan_como_numeros(self):
         self.assertTrue(patch_mod._same_value("11.000000", "11"))
         self.assertTrue(patch_mod._same_value("11", "11"))

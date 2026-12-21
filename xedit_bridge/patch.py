@@ -73,13 +73,38 @@ def _path_segments(path: str, root_file: str) -> tuple[str, ...]:
     return segs
 
 
+_LSTRING_ERROR = re.compile(r'\s*"<Error: No strings file for lstring ID [0-9A-Fa-f]+>"')
+_REF_LABEL = re.compile(r'^(?P<head>.*?)\s*"[^"]*"\s*(?P<tail>\[[^\]]+\])$')
+
+
+def _normalize_value(value: str) -> str:
+    """Drop the localized display label of a reference; keep EDID + FormID.
+
+    ``GetEditValue`` renders a FormID reference as ``EDID "label" [SIG:XXXXXXXX]``
+    and resolves ``label`` through the .STRINGS files of the context it is read
+    in. The snapshot carries plugins only (no ``Strings/`` folder): the original
+    USSEP version resolves the real name from USSEP's own non-localized
+    overrides, while the patch -- whose only master is the localized
+    Skyrim.esm -- emits ``<Error: No strings file for lstring ID ...>``. The
+    serialized content is identical (labels are never written to the plugin):
+    identity lives in the EDID and the FormID, so only the label is dropped.
+    """
+    out = _LSTRING_ERROR.sub("", value)
+    match = _REF_LABEL.match(out)
+    if match:
+        out = f"{match.group('head').rstrip()} {match.group('tail')}"
+    return " ".join(out.split())
+
+
 def _untouched_pairs(nodes: list[dict], root_file: str, decision_paths: list[str]) -> list[tuple]:
     """Comparable (path, name, value) triples minus the fields we meant to change.
 
     The record header's ``Version Control Info`` bytes are xEdit bookkeeping
     that a fresh write legitimately rewrites; they are not mod content, so they
     are excluded (and named as such in the report). Decision paths are verified
-    separately against the chosen values, so they are excluded here too.
+    separately against the chosen values, so they are excluded here too. Values
+    are normalized with :func:`_normalize_value` so localized reference labels
+    cannot produce false positives across string-resolution contexts.
     """
     decision_segs = [
         tuple(seg.strip().lower() for seg in path.split("\\") if seg.strip())
@@ -94,7 +119,7 @@ def _untouched_pairs(nodes: list[dict], root_file: str, decision_paths: list[str
             continue
         if any(len(segs) >= len(dp) and segs[-len(dp) :] == dp for dp in decision_segs):
             continue
-        pairs.append((segs, str(node.get("n", "")), str(node.get("v", ""))))
+        pairs.append((segs, str(node.get("n", "")), _normalize_value(str(node.get("v", "")))))
     return sorted(pairs)
 
 
