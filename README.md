@@ -1,10 +1,10 @@
-# xEdit Bridge 1.3.0 · Auditor de Skyrim SE/AE
+# xEdit Bridge 1.4.0 · Auditor de Skyrim SE/AE
 
 Auditá un plugin `.esp`, `.esm` o `.esl` con **Check for Errors de SSEEdit** desde PowerShell o un cliente MCP. El bridge copia el archivo y sus masters a una carpeta privada, ejecuta el motor sobre esas copias y devuelve un informe JSON con los errores, los FormID identificados y la ruta del log.
 
-Dos modos de admisión: la admisión clásica cubre **un plugin con sus dependencias**, y desde la Fase 1 `run_admit.py --snapshot` captura **el load order efectivo completo** (los archivos habilitados en `plugins.txt` resueltos contra MO2 o `Data`) como una fotografía consistente. Con un snapshot podés usar el **inspector de conflictos (Fase 2)**: la cadena de overrides de un registro, el ganador y un diff campo por campo entre versiones. La **Fase 3** agrega las **propuestas de decisiones**: elegí qué valores conservar (daño y valor de `WEAP`), revisalos y aprobá contra un hash —todo en solo lectura de plugins.
+Dos modos de admisión: la admisión clásica cubre **un plugin con sus dependencias**, y desde la Fase 1 `run_admit.py --snapshot` captura **el load order efectivo completo** (los archivos habilitados en `plugins.txt` resueltos contra MO2 o `Data`) como una fotografía consistente. Con un snapshot podés usar el **inspector de conflictos (Fase 2)**: la cadena de overrides de un registro, el ganador y un diff campo por campo entre versiones. La **Fase 3** agrega las **propuestas de decisiones**: elegí qué valores conservar (daño y valor de `WEAP`), revisalos y aprobá contra un hash. La **Fase 4** exporta esa propuesta aprobada como un **ESP validado** —creado, verificado y chequeado con el motor— en una carpeta que elegís vos, sin tocar MO2.
 
-Un resultado limpio significa que SSEEdit completó ese chequeo sin detectar errores en el objetivo. La generación de parches exportables sigue en el [plan de resolución asistida](docs/resolucion-asistida.md) (Fases 3-5).
+Un resultado limpio significa que SSEEdit completó ese chequeo sin detectar errores en el objetivo. El alcance completo sigue en el [plan de resolución asistida](docs/resolucion-asistida.md) (Fase 5 pendiente: reapertura y aceptación).
 
 ## Requisitos
 
@@ -138,6 +138,26 @@ py -3.11 -I -S -B bridge.py proposal --approve --json
 Cada decisión registra snapshot, registro, ruta de campo, plugin de origen, valor anterior (el ganador actual) y valor elegido. Si todas las decisiones coinciden con el ganador, `empty_patch` avisa que el parche sería vacío. `propose` rechaza sin lanzar el motor las elecciones malformadas (sin `=`, valor no numérico, duplicadas o más de dos) y los campos fuera del alcance permitido; para verificar la firma y que el valor aparezca en alguna versión de la cadena, primero corre el reporte de Fase 2 y en caso de rechazo conserva duración y sesión en el resultado.
 
 El borrador vive en `.bridge/<instancia>/proposals/<id>.json`: metadata local, nunca un plugin. La aprobación recalcula el hash y se rechaza si el archivo fue alterado. MCP expone el análisis con `xedit_proposal` en modo lectura (preview sin persistir ni aprobar); aprobar y exportar el parche (Fase 4) son operaciones de la consola local.
+
+## Exportar el parche (Fase 4)
+
+Con la propuesta aprobada, `export` crea el ESP real, lo verifica con el motor y lo publica en la carpeta que elijas. Todo en local: MCP sigue sin herramientas de escritura.
+
+```powershell
+# Requiere una propuesta aprobada; falla si ya existe un archivo con ese nombre
+py -3.11 -I -S -B bridge.py export --output "D:\Parches" --json
+# Opciones: --name Parche.esp (default XBProposal_<id8>.esp), --id <propuesta>
+```
+
+Cinco etapas, cada una con verificación propia:
+
+1. **Insumos**: revalida la aprobación (hash), el orden de carga y todas las entradas del snapshot (solo lectura + SHA-256). Cualquier cambio invalida la aprobación.
+2. **Creación**: en una sesión aislada con staging privado (`.bridge/<instancia>/work/patches/<run>/Data`), el script copia el ganador como override en un ESP nuevo, resuelve sus masters con xEdit (`ReportRequiredMasters`/`AddMasters`/`SortMasters`), aplica solo las decisiones aprobadas y escribe los bytes con `FileWriteToStream`; la sesión termina a *kill* en cuanto aparece `result.json`, así nunca se abre el diálogo de guardado de SSEEdit.
+3. **Verificación**: segunda sesión con el mismo orden y el parche al final — confirma que el parche gana, que contiene exactamente el registro previsto, que los campos elegidos vuelven como se aprobaron y que ningún campo ajeno cambió (comparación de árboles de elementos; se excluyen `Version Control Info` —metadata de escritura de xEdit— y la etiqueta localizada de las referencias FormID, que el snapshot sin `Strings/` resuelve distinto según el archivo dueño mientras EDID y FormID son idénticos).
+4. **CheckForErrors**: sesión nativa sobre el parche; exige chequeo completo, cero errores e integridad de las fuentes (`prospective_integrity` PASS).
+5. **Publicación**: operación exclusiva (`xb`) que falla si el nombre ya existe; el informe adjunta el SHA-256 del ESP publicado, sus masters y el orden de carga requerido. La incorporación a MO2 la decide la persona.
+
+El informe completo queda en `.bridge/<instancia>/work/patches/<run>/report.json` (las sesiones de `work/patches` no las toca `clean`).
 
 ## Usarlo desde un cliente MCP
 

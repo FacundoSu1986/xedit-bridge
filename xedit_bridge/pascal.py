@@ -476,11 +476,12 @@ TEMPLATE = r"""unit XBTask;
 
 function Initialize: Integer;
 var
-  f, r, g, c, t, el, w: IInterface;
+  f, r, g, c, t, el, w, u: IInterface;
   i, j, n: Integer;
   arr: TJsonArray;
   it: TJsonObject;
   sl: TStringList;
+  fs: TFileStream;
   s, v: string;
 begin
   Result := 1;
@@ -770,4 +771,157 @@ def body_load_order() -> str:
     end;
     XB_R.I['file_count'] := FileCount;
     XB_R.S['data_path'] := DataPath;
+    """
+
+
+def body_patch_create(
+    patch_name: str,
+    out_path: str,
+    lookup_file: str,
+    lookup_kind: str,
+    lookup_value: str,
+    master_file: str,
+    decisions: list[tuple[str, str]],
+) -> str:
+    """Create the patch plugin in an isolated session (Fase 4, step 2).
+
+    Looks the record up exactly like the conflict script did (same helper, so
+    the lookup that produced the proposal is the lookup that feeds the patch),
+    copies the winning version as an override into a brand-new plugin, resolves
+    the plugin's masters with xEdit itself, applies only the recorded
+    decisions, and writes the result to ``out_path`` with ``FileWriteToStream``
+    (the SaveAs.pas pattern; wbScriptAdapter registers it with three
+    arguments -- ``0`` is ``rmNo``, writing the bytes without touching the
+    modified flag, exactly SaveAs.pas with ``aReset=False``). The engine's own save prompt is never needed, so
+    the caller can terminate the session without a modal dialog.
+    """
+    lookup = (
+        f"XB_RecAny(f, {pliteral(lookup_value)})"
+        if lookup_kind == "formid"
+        else f"XB_RecByEdidAny(f, {pliteral(lookup_value)})"
+    )
+    sets = "\n".join(
+        f"""      try
+        SetElementEditValues(c, {pliteral(path)}, {pliteral(value)});
+      except
+        on E: Exception do
+          XB_Fail('cannot set ' + {pliteral(path)} + ': ' + E.Message);
+      end;"""
+        for path, value in decisions
+    )
+    written = "\n".join(
+        f"""      it := arr.AddObject;
+      it.S['path'] := {pliteral(path)};
+      try
+        it.S['value'] := GetElementEditValues(c, {pliteral(path)});
+      except
+        it.S['value'] := '';
+      end;"""
+        for path, _value in decisions
+    )
+    return f"""
+    f := XB_File({pliteral(lookup_file)});
+    if Assigned(f) then begin
+      r := {lookup};
+      if Assigned(r) then begin
+        t := MasterOrSelf(r);
+        w := WinningOverride(t);
+        u := AddNewFileName({pliteral(patch_name)});
+        if Assigned(u) then begin
+          AddMasterIfMissing(u, {pliteral(master_file)});
+          sl := TStringList.Create;
+          ReportRequiredMasters(w, sl, True, False);
+          AddMasters(u, sl);
+          sl.Free;
+          SortMasters(u);
+          c := wbCopyElementToFile(w, u, False, True);
+          if Assigned(c) then begin
+{sets}
+            arr := XB_R.A['written'];
+{written}
+            SortMasters(u);
+            arr := XB_R.A['patch_masters'];
+            for i := 0 to MasterCount(u) - 1 do
+              arr.Add(GetFileName(MasterByIndex(u, i)));
+            XB_R.I['patch_record_count'] := RecordCount(u);
+            XB_R.S['patch_name'] := {pliteral(patch_name)};
+            XB_R.S['copy_source'] := GetFileName(GetFile(w));
+            fs := TFileStream.Create({pliteral(out_path)}, fmCreate);
+            try
+              {{0 = rmNo: escribe los bytes sin tocar el flag modified.}}
+              FileWriteToStream(u, fs, 0);
+            finally
+              fs.Free;
+            end;
+          end else
+            XB_Fail('wbCopyElementToFile failed for ' + {pliteral(patch_name)});
+        end else
+          XB_Fail('AddNewFileName failed: ' + {pliteral(patch_name)});
+      end;
+    end;
+    """
+
+
+def body_patch_verify(
+    patch_name: str,
+    lookup_file: str,
+    lookup_kind: str,
+    lookup_value: str,
+    master_file: str,
+    prev_winner_file: str,
+    decisions: list[tuple[str, str]],
+    max_nodes: int = 5000,
+) -> str:
+    """Read the patch back in a second session (Fase 4, step 3).
+
+    The session loads the same order with the patch last, confirms the patch's
+    copy is the winning version, reads the decision fields back from it, and
+    dumps the patch's record next to the original winner's version so Python
+    can prove every untouched element kept its value. ``XB_Dump`` stops at
+    ``max_nodes``; Python treats reaching the cap as "not verified".
+    """
+    lookup = (
+        f"XB_RecAny(f, {pliteral(lookup_value)})"
+        if lookup_kind == "formid"
+        else f"XB_RecByEdidAny(f, {pliteral(lookup_value)})"
+    )
+    paths_spec = "|".join(path for path, _value in decisions)
+    return f"""
+    f := XB_File({pliteral(lookup_file)});
+    if Assigned(f) then begin
+      r := {lookup};
+      if Assigned(r) then begin
+        t := MasterOrSelf(r);
+        u := XB_File({pliteral(patch_name)});
+        if Assigned(u) then begin
+          XB_R.I['patch_record_count'] := RecordCount(u);
+          XB_R.B['has_base_master'] := HasMaster(u, {pliteral(master_file)});
+          arr := XB_R.A['patch_masters'];
+          for i := 0 to MasterCount(u) - 1 do begin
+            it := arr.AddObject;
+            it.S['name'] := GetFileName(MasterByIndex(u, i));
+          end;
+          w := WinningOverride(t);
+          XB_R.S['winner_file'] := GetFileName(GetFile(w));
+          XB_R.B['patch_wins'] := XB_Same(
+            GetFileName(GetFile(w)), {pliteral(patch_name)});
+          arr := XB_R.A['value_check'];
+          it := arr.AddObject;
+          XB_FillFields(w, {pliteral(paths_spec)}, it);
+          el := XB_OverrideIn(XB_File({pliteral(prev_winner_file)}), t);
+          if Assigned(el) then begin
+            n := 0;
+            XB_Dump(w, XB_R.A['patch_tree'], n, {int(max_nodes)});
+            XB_R.I['patch_nodes'] := n;
+            n := 0;
+            XB_Dump(el, XB_R.A['orig_tree'], n, {int(max_nodes)});
+            XB_R.I['orig_nodes'] := n;
+            XB_R.S['orig_file'] := {pliteral(prev_winner_file)};
+          end else
+            XB_Fail('original winner version missing in ' +
+              {pliteral(prev_winner_file)});
+        end else
+          XB_Fail('patch not loaded: ' + {pliteral(patch_name)});
+      end;
+    end;
     """

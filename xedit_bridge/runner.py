@@ -8,8 +8,10 @@ import subprocess
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from . import config as cfgmod
 from . import dialogs as dialog_policy
@@ -64,7 +66,25 @@ class Bridge:
                 "La copia para auditar está ocupada. Reintentá al terminar la sesión."
             )
 
-    def run(self, body: str, profile: cfgmod.Profile, timeout: int | None = None) -> RunResult:
+    def run(
+        self,
+        body: str,
+        profile: cfgmod.Profile,
+        timeout: int | None = None,
+        *,
+        gate: Callable[[cfgmod.Config, cfgmod.Profile, Path], Any] | None = None,
+        kill_after_sentinel: bool = False,
+    ) -> RunResult:
+        """Run one engine script under the staging-integrity gate (Fase 1).
+
+        ``gate`` swaps the transaction for Fase 4 exports, whose staging Data
+        lives under ``work/patches`` instead of the shared snapshot folder.
+        ``kill_after_sentinel`` is the export-create mode: the script has
+        already written its bytes with ``FileWriteToStream``, so the session is
+        terminated as soon as ``result.json`` appears instead of asking xEdit
+        to close -- closing a session that holds a modified plugin pops the
+        save-selection dialog, which this process must never touch.
+        """
         mutex = locks.ProcessMutex(locks.name_for(profile.data_path))
         session = None
         result = None
@@ -72,8 +92,12 @@ class Bridge:
             timeout = self.cfg.bound_timeout(timeout)
             self.acquire_data(mutex, timeout)
             session = self._prepare(profile)
-            with labgate.transaction(self.cfg, profile, session / "integrity") as observed:
-                result = self._run_locked(body, profile, timeout, session, observed)
+            with (gate or labgate.transaction)(
+                self.cfg, profile, session / "integrity"
+            ) as observed:
+                result = self._run_locked(
+                    body, profile, timeout, session, observed, kill_after_sentinel
+                )
             return result
         except (ValueError, OSError, RuntimeError) as exc:
             # El control de salida puede invalidar el informe incluso después de leerlo.
@@ -86,7 +110,7 @@ class Bridge:
         finally:
             mutex.release()
 
-    def _run_locked(self, body, profile, timeout, session, observed):
+    def _run_locked(self, body, profile, timeout, session, observed, kill_after_sentinel=False):
         warnings: list[str] = []
         run_id = session.name
         out_json = session / "result.json"
@@ -169,6 +193,15 @@ class Bridge:
                     break
                 if proc.poll() is not None:
                     break
+                # Export-create mode: the sentinel means FileWriteToStream has
+                # already flushed the patch bytes. Stop the watcher before
+                # -autoexit can raise its save-selection dialog, then leave;
+                # the read retries below cover a half-written result.json.
+                if kill_after_sentinel and out_json.is_file():
+                    stop.set()
+                    watcher.join(timeout=2)
+                    timed_out = time.monotonic() >= deadline
+                    break
                 if _settled(out_json):
                     # Settlement includes a wait; completion must still meet
                     # the execution deadline after that wait.
@@ -182,7 +215,7 @@ class Bridge:
                 if time.monotonic() >= deadline:
                     timed_out = True
                     break
-                time.sleep(0.25)
+                time.sleep(0.05 if kill_after_sentinel else 0.25)
 
             if timed_out or not out_json.is_file():
                 try:
@@ -195,7 +228,8 @@ class Bridge:
             # the run and will never be accepted to finish the shutdown.
             try:
                 if (
-                    proc.poll() is None
+                    not kill_after_sentinel
+                    and proc.poll() is None
                     and out_json.is_file()
                     and not timed_out
                     and not any(e.startswith("fatal:") for e in seen)
@@ -264,15 +298,15 @@ class Bridge:
             "forced": forced_close,
             "native_log_present": bool(log_text),
         }
-        if not log_text:
+        if not log_text and not kill_after_sentinel:
             data["ok"] = False
             data.setdefault("errors", []).append("native log missing; audit incomplete")
-        if forced_close:
+        if forced_close and not kill_after_sentinel:
             data["ok"] = False
             data["clean"] = False
             data["check_complete"] = False
             data.setdefault("errors", []).append("forced shutdown; audit incomplete")
-        if proc.returncode != 0:
+        if proc.returncode != 0 and not kill_after_sentinel:
             data["ok"] = False
             data["clean"] = False
             data["check_complete"] = False
@@ -291,7 +325,10 @@ class Bridge:
             and not data.get("errors")
             and sentinel_ok
             and not timed_out
-            and not any(event.startswith("fatal:") for event in seen)
+            # En modo kill los fatals posteriores al sentinel son esperados (el
+            # diálogo de guardado de -autoexit); los previos abortan por
+            # "audit aborted" más abajo, sin result.json completo.
+            and (kill_after_sentinel or not any(event.startswith("fatal:") for event in seen))
         )
 
         if not run_ok:
@@ -335,7 +372,7 @@ class Bridge:
             error=(
                 "audit aborted: " + "; ".join(event for event in seen if event.startswith("fatal:"))
             )
-            if any(event.startswith("fatal:") for event in seen)
+            if any(event.startswith("fatal:") for event in seen) and not kill_after_sentinel
             else None,
         )
 

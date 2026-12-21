@@ -129,6 +129,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="bind human approval to the proposal hash (local only)",
     )
 
+    ex = _sub(
+        sub,
+        "export",
+        "export the approved proposal as a validated ESP (Fase 4, local)",
+    )
+    ex.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help="destination folder; fails if the patch name already exists there",
+    )
+    ex.add_argument("--name", help="patch file name (default: XBProposal_<id8>.esp)")
+    ex.add_argument("--id", help="proposal id (default: most recent)")
+
     admit_snap = sub.add_parser(
         "admit-snapshot",
         allow_abbrev=False,
@@ -227,6 +241,19 @@ def _execute(args: argparse.Namespace) -> int:
             result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
         print(json.dumps(safety.sanitize(result), indent=2))
         return 0 if result.get("ok") else 1
+
+    if args.cmd == "export":
+        from . import patch as patch_mod
+
+        report = patch_mod.export(
+            cfg,
+            args.output,
+            proposal_id=args.id,
+            name=args.name,
+            timeout=args.timeout,
+        )
+        print(json.dumps(safety.sanitize(report), indent=2, ensure_ascii=False))
+        return 0 if report.get("ok") else 1
 
     ops = Ops(cfg)
     if args.cmd == "status":

@@ -210,6 +210,9 @@ class Instalacion(unittest.TestCase):
                 "admit-snapshot",
                 "propose",
                 "proposal",
+                # Fase 4: única operación de escritura nueva de la consola, y
+                # solo local; MCP sigue sin herramientas de escritura.
+                "export",
             },
         )
         server = mcp_server.Server(str(self.app / "config.json"))
