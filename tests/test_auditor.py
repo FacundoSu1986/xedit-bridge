@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tests.fixtures import Mo2Fixture, plugin
 from xedit_bridge import __version__, admission, config, labgate, mcp_server, native, ops, runner
@@ -74,6 +74,84 @@ class Veredictos(unittest.TestCase):
                 result = native.parse_log(raw, "Prueba.esp", code, **kwargs)
                 self.assertFalse(result["clean"])
                 self.assertFalse(result["check_complete"])
+
+
+# Listas cerradas a propósito: sumar un comando o una herramienta obliga a
+# editar esta lista y a revisar si escribe algo. Se comprueban en todos los
+# sistemas (SuperficieDeSoloLectura) y otra vez con una instalación real de
+# Windows (Instalacion).
+COMANDOS_DE_CONSOLA = {
+    "setup",
+    "status",
+    "plugins",
+    "query",
+    "check",
+    "record",
+    "mcp",
+    "selftest",
+    "clean",
+    "conflict",
+    "conflicts",
+    "snapshot",
+    "admit-snapshot",
+    "propose",
+    "proposal",
+    # Fase 4: única operación de escritura nueva de la consola, y
+    # solo local; MCP sigue sin herramientas de escritura.
+    "export",
+}
+
+HERRAMIENTAS_MCP = {
+    "xedit_status",
+    "xedit_plugins",
+    "xedit_query",
+    "xedit_record",
+    "xedit_check",
+    "xedit_conflict",
+    "xedit_conflicts",
+    "xedit_snapshot",
+    "xedit_proposal",
+}
+
+HERRAMIENTAS_DE_ESCRITURA = [
+    "xedit_run_pascal",
+    "xedit_save",
+    "xedit_override",
+    "xedit_set",
+    "xedit_admit",
+]
+
+
+def comandos_de_consola(parser):
+    return set(
+        next(action.choices for action in parser._actions if isinstance(action.choices, dict))
+    )
+
+
+def comprobar_mcp_solo_lectura(test, server):
+    test.assertEqual({t["name"] for t in server.tools()}, HERRAMIENTAS_MCP)
+    test.assertTrue(all(t["annotations"]["readOnlyHint"] for t in server.tools()))
+    for name in HERRAMIENTAS_DE_ESCRITURA:
+        with test.assertRaises(ValueError):
+            server.dispatch(name, {})
+
+
+class SuperficieDeSoloLectura(unittest.TestCase):
+    """Corre también fuera de Windows, para que un comando nuevo no pase
+    inadvertido hasta la corrida de Windows."""
+
+    def test_consola_lista_exacta_de_comandos(self):
+        from xedit_bridge.cli import build_parser
+
+        self.assertEqual(comandos_de_consola(build_parser()), COMANDOS_DE_CONSOLA)
+
+    def test_mcp_solo_expone_lectura(self):
+        cfg = config.Config(Path("prueba"), {})
+        with patch.object(config, "load", return_value=cfg):
+            server = mcp_server.Server()
+        server.ops = Mock(spec=mcp_server.Ops)
+        comprobar_mcp_solo_lectura(self, server)
+        self.assertEqual(server.ops.method_calls, [])
 
 
 @unittest.skipUnless(sys.platform == "win32", "Instalación local de Windows")
@@ -188,58 +266,9 @@ class Instalacion(unittest.TestCase):
         cfg = self.preparar()
         from xedit_bridge.cli import build_parser
 
-        parser = build_parser()
-        commands = next(
-            action.choices for action in parser._actions if isinstance(action.choices, dict)
-        )
-        self.assertEqual(
-            set(commands),
-            {
-                "setup",
-                "status",
-                "plugins",
-                "query",
-                "check",
-                "record",
-                "mcp",
-                "selftest",
-                "clean",
-                "conflict",
-                "conflicts",
-                "snapshot",
-                "admit-snapshot",
-                "propose",
-                "proposal",
-                # Fase 4: única operación de escritura nueva de la consola, y
-                # solo local; MCP sigue sin herramientas de escritura.
-                "export",
-            },
-        )
+        self.assertEqual(comandos_de_consola(build_parser()), COMANDOS_DE_CONSOLA)
         server = mcp_server.Server(str(self.app / "config.json"))
-        self.assertEqual(
-            {t["name"] for t in server.tools()},
-            {
-                "xedit_status",
-                "xedit_plugins",
-                "xedit_query",
-                "xedit_record",
-                "xedit_check",
-                "xedit_conflict",
-                "xedit_conflicts",
-                "xedit_snapshot",
-                "xedit_proposal",
-            },
-        )
-        self.assertTrue(all(t["annotations"]["readOnlyHint"] for t in server.tools()))
-        for name in [
-            "xedit_run_pascal",
-            "xedit_save",
-            "xedit_override",
-            "xedit_set",
-            "xedit_admit",
-        ]:
-            with self.assertRaises(ValueError):
-                server.dispatch(name, {})
+        comprobar_mcp_solo_lectura(self, server)
         with patch.object(runner.Bridge, "_launch") as launch:
             for target in ["..\\Otro.esp", "Otro.esp", "-edit.esp", "NUL.esp"]:
                 self.assertFalse(ops.Ops(cfg).check(target).ok)
