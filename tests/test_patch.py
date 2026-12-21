@@ -166,6 +166,13 @@ class Base(unittest.TestCase):
             calls.append(
                 {"body": body, "kill": kill_after_sentinel, "gate": gate, "profile": profile}
             )
+            # El gate REAL entra aquí: valida que el perfil que export construyó
+            # apunte al staging con las capturas de staging (regresión del bug
+            # de data_path apuntando al snapshot).
+            if gate is not None:
+                sim_session = self.cfg.work_dir / "runs" / f"sim-{len(calls)}"
+                with gate(self.cfg, profile, sim_session) as tx:
+                    tx.poll()
             if kill_after_sentinel:
                 out = self.cfg.work_dir / "patches" / "0123456789abcdef" / "written.esp"
                 out.parent.mkdir(parents=True, exist_ok=True)
@@ -342,6 +349,21 @@ class FlujoComplejo(Base):
         report, _, _ = self.run_export(prop, verify=data)
         self.assertFalse(report["ok"])
         self.assertIn("truncated", " ".join(report["errors"]))
+
+
+class StagingProfile(Base):
+    def test_el_perfil_de_export_usa_el_staging_y_el_gate_lo_valida(self):
+        prof = self.fake_snapshot()
+        patch_root = self.cfg.work_dir / "patches" / "perfil-test"
+        entries = patch_mod._build_staging(prof, patch_root)
+        profile = patch_mod._profile_for(
+            patch_root / "Data", entries, list(ORDER), "Update.esm", "snap1"
+        )
+        self.assertEqual(profile.data_path, patch_root / "Data")
+        self.assertNotEqual(profile.data_path, prof.data_path)
+        with patch("xedit_bridge.labgate.check_product"):
+            with labgate.patch_transaction(self.cfg, profile, patch_root / "integrity") as tx:
+                tx.poll()
 
 
 class Arboles(unittest.TestCase):

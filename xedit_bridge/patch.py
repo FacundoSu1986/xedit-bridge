@@ -124,15 +124,22 @@ def _build_staging(prof: Profile, patch_root: Path) -> dict[str, dict]:
 
 
 def _profile_for(
-    prof: Profile,
+    data_path: Path,
     entries: dict[str, dict],
     plugins: list[str],
     target: str,
     snapshot_id: str | None,
 ) -> Profile:
+    """Profile over the private staging Data.
+
+    ``data_path`` must be ``patch_root / "Data"``, never the snapshot's own
+    Data: the entries are captures of the staging copies (different file
+    identity from the snapshot originals), and the engine, the gate and the
+    patch itself must all see that same folder.
+    """
     return Profile(
         target,
-        prof.data_path,
+        data_path,
         plugins,
         entries,
         snapshot_id=snapshot_id,
@@ -244,6 +251,7 @@ def export(
         entries = _build_staging(prof, patch_root)
     except (OSError, labgate.IntegrityChanged) as exc:
         return _finish(_fail(report, "inputs", f"staging build failed: {exc}"), patch_root)
+    staging_data = patch_root / "Data"
 
     bridge = Bridge(cfg)
     gate_a = partial(labgate.patch_transaction, allowed_new={patch_name})
@@ -261,7 +269,11 @@ def export(
         decisions,
     )
     profile_a = _profile_for(
-        prof, entries, list(prof.load_order or []), prof.target, str(prop["snapshot_id"])
+        staging_data,
+        entries,
+        list(prof.load_order or []),
+        prof.target,
+        str(prop["snapshot_id"]),
     )
     try:
         res_a = bridge.run(
@@ -286,12 +298,12 @@ def export(
         )
 
     # El parche queda inyectado en el staging como un insumo más (solo lectura).
-    staging_patch = patch_root / "Data" / patch_name
+    staging_patch = staging_data / patch_name
     shutil.copyfile(out_path, staging_patch)
     staging_patch.chmod(stat.S_IREAD)
     entries[patch_name] = labgate.capture(staging_patch)
     profile_b = _profile_for(
-        prof,
+        staging_data,
         entries,
         list(prof.load_order or []) + [patch_name],
         patch_name,
