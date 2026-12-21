@@ -58,7 +58,7 @@ Los conflictos de NPC, quests, diálogos, navmeshes, listas niveladas, registros
 
 Mostrar el resumen, las dependencias previstas y la ruta de salida. Vincular la confirmación humana al hash de la propuesta completa. El usuario puede cancelar, revisar otra vez o aprobar desde la consola. MCP expone el análisis y la propuesta en modo lectura. La operación de exportar se invoca localmente.
 
-### 4. Construir y validar el ESP
+### 4. Construir y validar el ESP — implementado en 1.4.0
 
 1. Volver a comprobar las entradas, el orden y la propuesta aprobada. Cualquier cambio invalida la aprobación.
 2. Crear un ESP con nombre nuevo en un directorio temporal privado. Resolver sus masters con xEdit. Copiar el ganador como override y aplicar solo las decisiones permitidas, con tipos y límites comprobados.
@@ -66,10 +66,12 @@ Mostrar el resumen, las dependencias previstas y la ruta de salida. Vincular la 
 4. Ejecutar `CheckForErrors` sobre el parche. Exigir un chequeo completo, cero errores y verificación de integridad de las fuentes. Guardar un informe que distinga la comprobación de valores y el chequeo nativo.
 5. Publicar el archivo recién validado en una carpeta independiente mediante una operación que falle si el nombre ya existe. Adjuntar su hash y el orden requerido. El usuario decide cuándo incorporarlo a MO2 y puede desactivarlo desde el gestor.
 
-### 5. Aceptación y orden de entrega
+### 5. Aceptación y orden de entrega — implementado en 1.5.0
 
 - **Inspector primero.** Comprobar con fixtures sintéticos y SSEEdit real los órdenes normal e invertido, overrides idénticos, masters reordenados, plugins ligeros y dos plugins con el mismo ID local. Etiquetar los casos ambiguos.
 - **Exportador después.** Probar el ejemplo del arma, rechazo del usuario, propuesta obsoleta, destino ocupado, operación concurrente, cierre forzado, falta de espacio, parche con master incorrecto y un valor alterado aunque el chequeo nativo dé limpio. Los fallos deben dejar la salida sin publicar y permitir un reintento.
 - **Regresión del auditor.** Enumerar las herramientas de lectura, verificar que la vía MCP rechace toda escritura y repetir las auditorías limpia, con hallazgo e incompleta. Comparar hashes de los originales y de la configuración de MO2 antes y después. Conservar localmente los informes de validación y publicar solo ejemplos sintéticos.
+
+> Implementación (1.5.0): los criterios del exportador quedaron cubiertos con fixtures sintéticos — rechazo, propuesta obsoleta, destino ocupado, operación concurrente (un solo ganador), cierre forzado, falta de espacio (retira el archivo parcial y permite el reintento), master incorrecto y valor alterado pese a chequeo nativo limpio — más la corrección de la publicación para que todo fallo deje la salida sin publicar. El inspector cubre en Python los órdenes, los ESL y la ambigüedad de identificadores; la matriz con SSEEdit real (órdenes normal e invertido, overrides idénticos, masters reordenados, ligeros, dos plugins con el mismo ID local) y la repetición de auditorías se ejecutan en la validación Windows. MCP sigue sin herramientas de escritura.
 
 La primera versión asistida queda lista cuando otra persona puede reproducir el ejemplo desde una instalación nueva y verificar los dos valores en SSEEdit. El efecto dentro de Skyrim requiere una prueba de juego separada.

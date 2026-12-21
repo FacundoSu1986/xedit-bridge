@@ -477,19 +477,36 @@ def export(
         return _finish(report, patch_root)
 
     # ---- 5. publicación exclusiva ------------------------------------------
+    # Creación exclusiva (xb); si algo falla a mitad de camino (p. ej. sin
+    # espacio en disco) se retira el archivo parcial: un residuo bloquearía
+    # el reintento con "ya existe" y la salida debe quedar sin publicar.
+    destination = output_dir / patch_name
+    created = False
     try:
         output_dir.mkdir(parents=True, exist_ok=True)
         fsx.physical(output_dir)
-        destination = output_dir / patch_name
         with staging_patch.open("rb") as source, destination.open("xb") as target:
+            created = True
             shutil.copyfileobj(source, target)
     except FileExistsError:
         return _finish(
-            _fail(report, "publish", f"destination already exists: {output_dir / patch_name}"),
+            _fail(report, "publish", f"destination already exists: {destination}"),
             patch_root,
         )
     except OSError as exc:
-        return _finish(_fail(report, "publish", str(exc)), patch_root)
+        if created:
+            try:
+                destination.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return _finish(
+            _fail(
+                report,
+                "publish",
+                f"{exc}; destination left unpublished, retry allowed",
+            ),
+            patch_root,
+        )
     published_sha = fsx.sha(destination)
     if published_sha != entries[patch_name]["sha256"]:
         destination.unlink(missing_ok=True)
