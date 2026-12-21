@@ -269,6 +269,10 @@ class FlujoComplejo(Base):
         )
         for stage in report["stages"].values():
             self.assertTrue(stage["ok"], stage)
+        # El segundo _stage de verify (tras las comprobaciones) no debe pisar
+        # la evidencia de sesión/duración registrado al salir la sesión.
+        self.assertTrue(report["stages"]["verify"].get("session"))
+        self.assertIn("duration_s", report["stages"]["verify"])
         self.assertEqual(len(calls), 2)
         self.assertTrue(calls[0]["kill"], "session A must be kill-after-sentinel")
         self.assertFalse(calls[1]["kill"], "session B must close normally")

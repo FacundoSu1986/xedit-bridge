@@ -35,7 +35,14 @@ _NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\- ]{0,63}\.esp")
 
 
 def _stage(report: dict[str, Any], name: str, ok: bool, **extra: Any) -> None:
-    report.setdefault("stages", {})[name] = {"ok": ok, **extra}
+    """Record a stage result, merging into a stage already present.
+
+    The verify stage is staged twice -- right after its session runs
+    (session/duration evidence) and again once every check passed -- and the
+    second call must not drop the first one's evidence.
+    """
+    stages = report.setdefault("stages", {})
+    stages[name] = {**stages.get(name, {}), "ok": ok, **extra}
 
 
 def _fail(report: dict[str, Any], stage: str, message: str) -> dict[str, Any]:
