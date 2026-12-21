@@ -1,10 +1,10 @@
-# xEdit Bridge 1.4.0 · Auditor de Skyrim SE/AE
+# xEdit Bridge 1.5.0 · Auditor de Skyrim SE/AE
 
 Auditá un plugin `.esp`, `.esm` o `.esl` con **Check for Errors de SSEEdit** desde PowerShell o un cliente MCP. El bridge copia el archivo y sus masters a una carpeta privada, ejecuta el motor sobre esas copias y devuelve un informe JSON con los errores, los FormID identificados y la ruta del log.
 
 Dos modos de admisión: la admisión clásica cubre **un plugin con sus dependencias**, y desde la Fase 1 `run_admit.py --snapshot` captura **el load order efectivo completo** (los archivos habilitados en `plugins.txt` resueltos contra MO2 o `Data`) como una fotografía consistente. Con un snapshot podés usar el **inspector de conflictos (Fase 2)**: la cadena de overrides de un registro, el ganador y un diff campo por campo entre versiones. La **Fase 3** agrega las **propuestas de decisiones**: elegí qué valores conservar (daño y valor de `WEAP`), revisalos y aprobá contra un hash. La **Fase 4** exporta esa propuesta aprobada como un **ESP validado** —creado, verificado y chequeado con el motor— en una carpeta que elegís vos, sin tocar MO2.
 
-Un resultado limpio significa que SSEEdit completó ese chequeo sin detectar errores en el objetivo. El alcance completo sigue en el [plan de resolución asistida](docs/resolucion-asistida.md) (Fase 5 pendiente: reapertura y aceptación).
+Un resultado limpio significa que SSEEdit completó ese chequeo sin detectar errores en el objetivo. Las cinco fases del [plan de resolución asistida](docs/resolucion-asistida.md) están implementadas; la Fase 5 fija la **aceptación** (matriz del inspector y del exportador con fixtures sintéticos, regresión del auditor y validación Windows de por medio).
 
 ## Requisitos
 

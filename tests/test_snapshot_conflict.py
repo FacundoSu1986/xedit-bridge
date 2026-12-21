@@ -309,6 +309,31 @@ class OpsConflict(unittest.TestCase):
             self.assertTrue(self.api.conflicts("WEAP", plugin="Skyrim.esm").ok)
         self.assertIn("XB_File('Skyrim.esm')", run.call_args.args[0])
 
+    def test_record_respeta_pinned_con_snapshot(self):
+        # Hallazgo de la validación Fase 5: record usaba prof.target (el
+        # último plugin del snapshot) e ignoraba el pin plugin:localid.
+        prof = Mock(
+            target="MORPHFORGE.esp",
+            snapshot_id="abc123",
+            load_order=["Skyrim.esm", "MORPHFORGE.esp"],
+        )
+        with (
+            patch.object(self.api, "_profile", return_value=prof),
+            patch.object(self.api.bridge, "run", return_value=RunResult(True, data={})) as run,
+        ):
+            result = self.api.record("Skyrim.esm:04A38F", profile="abc123")
+        self.assertTrue(result.ok)
+        self.assertIn("XB_File('Skyrim.esm')", run.call_args.args[0])
+        # El target fuera del load order sigue fallando sin lanzar el motor.
+        with (
+            patch.object(self.api, "_profile", return_value=prof),
+            patch.object(self.api.bridge, "run") as run,
+        ):
+            result = self.api.record("Fantasma.esp:000804")
+        self.assertFalse(result.ok)
+        self.assertIn("load order", result.error)
+        run.assert_not_called()
+
     def test_target_ausente_del_load_order_falla_sin_motor(self):
         prof = Mock(
             target="MORPHFORGE.esp",

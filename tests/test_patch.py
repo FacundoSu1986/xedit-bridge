@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import json
+import re
 import tempfile
+import threading
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from xedit_bridge import config, labgate, pascal, proposal, runner
@@ -154,7 +155,16 @@ class Base(unittest.TestCase):
             session=Path("work/runs/nativa"),
         )
 
-    def run_export(self, prop, output=None, name=None, verify=None, native=None, order=None):
+    def run_export(
+        self,
+        prop,
+        output=None,
+        name=None,
+        verify=None,
+        native=None,
+        order=None,
+        fail_create=False,
+    ):
         """Run patch.export with every engine touch mocked out."""
         patch_name = name or f"XBProposal_{prop['proposal_id'][:8]}.esp"
         verify = verify if verify is not None else self.verify_data(patch_name)
@@ -170,11 +180,24 @@ class Base(unittest.TestCase):
             # apunte al staging con las capturas de staging (regresión del bug
             # de data_path apuntando al snapshot).
             if gate is not None:
-                sim_session = self.cfg.work_dir / "runs" / f"sim-{len(calls)}"
+                # Secuencia propia de la instancia: un reintento (segundo
+                # export en el mismo test) no puede reusar la sesión del gate.
+                self._sim_seq = getattr(self, "_sim_seq", 0) + 1
+                sim_session = self.cfg.work_dir / "runs" / f"sim-{self._sim_seq}"
                 with gate(self.cfg, profile, sim_session) as tx:
                     tx.poll()
             if kill_after_sentinel:
-                out = self.cfg.work_dir / "patches" / "0123456789abcdef" / "written.esp"
+                if fail_create:
+                    return RunResult(
+                        ok=False,
+                        error="forced shutdown; audit incomplete",
+                        duration=0.1,
+                        session=Path("work/runs/crea"),
+                    )
+                # La ruta de escritura vive en el cuerpo del script generado.
+                match = re.search(r"TFileStream\.Create\('([^']+)', fmCreate\)", body)
+                assert match, "body de creación sin TFileStream.Create"
+                out = Path(match.group(1))
                 out.parent.mkdir(parents=True, exist_ok=True)
                 out.write_bytes(FAKE_ESP)
                 return RunResult(
@@ -191,10 +214,6 @@ class Base(unittest.TestCase):
             patch("xedit_bridge.admission.snapshot_for", return_value=prof),
             patch.object(runner.Bridge, "run", side_effect=fake_run),
             patch("xedit_bridge.native.check", return_value=native),
-            patch(
-                "xedit_bridge.patch.uuid4",
-                return_value=SimpleNamespace(hex="0123456789abcdef" + "0" * 24),
-            ),
         ):
             report = patch_mod.export(
                 self.cfg,
@@ -283,8 +302,8 @@ class FlujoComplejo(Base):
         self.assertEqual(patch_info["required_load_order"], [*ORDER, patch_name])
         self.assertEqual(patch_info["masters"], ["Skyrim.esm"])
         self.assertEqual(patch_info["bytes"], len(FAKE_ESP))
-        report_path = self.cfg.work_dir / "patches" / "0123456789abcdef" / "report.json"
-        self.assertTrue(report_path.is_file())
+        reports = list((self.cfg.work_dir / "patches").glob("*/report.json"))
+        self.assertEqual(len(reports), 1, reports)
 
     def test_publicacion_falla_si_ya_existe(self):
         prop = self.make_proposal()
@@ -353,6 +372,103 @@ class FlujoComplejo(Base):
         report, _, _ = self.run_export(prop, verify=data)
         self.assertFalse(report["ok"])
         self.assertIn("truncated", " ".join(report["errors"]))
+
+    def test_cierre_forzado_no_publica_y_permite_reintento(self):
+        prop = self.make_proposal()
+        report1, _, patch_name = self.run_export(prop, fail_create=True)
+        self.assertFalse(report1["ok"])
+        self.assertFalse(report1["stages"]["create"]["ok"])
+        self.assertNotIn("publish", report1["stages"])
+        self.assertFalse(
+            (self.root / "salida" / patch_name).exists(),
+            "un fallo no debe publicar nada",
+        )
+        report2, _, _ = self.run_export(prop)
+        self.assertTrue(report2["ok"], report2["errors"])
+        self.assertEqual((self.root / "salida" / patch_name).read_bytes(), FAKE_ESP)
+
+    def test_falta_de_espacio_deja_la_salida_libre_para_reintentar(self):
+        prop = self.make_proposal()
+        with patch(
+            "xedit_bridge.patch.shutil.copyfileobj",
+            side_effect=OSError(28, "No space left on device"),
+        ):
+            report1, _, patch_name = self.run_export(prop)
+        self.assertFalse(report1["ok"])
+        self.assertFalse(report1["stages"]["publish"]["ok"])
+        self.assertFalse(
+            (self.root / "salida" / patch_name).exists(),
+            "un archivo parcial bloquearía el reintento con 'ya existe'",
+        )
+        report2, _, _ = self.run_export(prop)
+        self.assertTrue(report2["ok"], report2["errors"])
+        self.assertEqual((self.root / "salida" / patch_name).read_bytes(), FAKE_ESP)
+
+    def test_parche_sin_master_base_no_publica(self):
+        prop = self.make_proposal()
+        patch_name = f"XBProposal_{prop['proposal_id'][:8]}.esp"
+        data = self.verify_data(patch_name)
+        data["has_base_master"] = False
+        report, _, _ = self.run_export(prop, verify=data)
+        self.assertFalse(report["ok"])
+        self.assertIn("base master", " ".join(report["errors"]))
+        self.assertNotIn("publish", report["stages"])
+        self.assertFalse((self.root / "salida" / patch_name).exists())
+
+    def test_exportaciones_concurrentes_publican_una_sola(self):
+        prop = self.make_proposal()
+        patch_name = f"XBProposal_{prop['proposal_id'][:8]}.esp"
+        prof = self.fake_snapshot()
+        verify = self.verify_data(patch_name)
+        native = self.native_data()
+        output = self.root / "salida"
+        counter = {"n": 0}
+        counter_lock = threading.Lock()
+
+        def fake_run(body, profile, timeout=None, *, gate=None, kill_after_sentinel=False):
+            with counter_lock:
+                counter["n"] += 1
+                n = counter["n"]
+            if gate is not None:
+                with gate(self.cfg, profile, self.cfg.work_dir / "runs" / f"sim-{n}"):
+                    pass
+            if kill_after_sentinel:
+                match = re.search(r"TFileStream\.Create\('([^']+)', fmCreate\)", body)
+                assert match, "body de creación sin TFileStream.Create"
+                out = Path(match.group(1))
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_bytes(FAKE_ESP)
+                return RunResult(ok=True, duration=0.1, session=Path("work/runs/a"))
+            return RunResult(ok=True, data=verify, duration=0.1, session=Path("work/runs/b"))
+
+        results: dict[int, dict] = {}
+
+        def worker(tag: int) -> None:
+            results[tag] = patch_mod.export(
+                self.cfg, output, proposal_id=prop["proposal_id"], timeout=30
+            )
+
+        # Los mocks se abren UNA sola vez afuera de los hilos: entrar y salir
+        # de patch() en paralelo restauraría funciones reales a mitad de carrera.
+        with (
+            patch("xedit_bridge.labgate.check_product"),
+            patch("xedit_bridge.labgate.check_admitted"),
+            patch("xedit_bridge.admission.snapshot_for", return_value=prof),
+            patch.object(runner.Bridge, "run", side_effect=fake_run),
+            patch("xedit_bridge.native.check", return_value=native),
+        ):
+            threads = [threading.Thread(target=worker, args=(i,)) for i in (1, 2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+
+        oks = [r for r in results.values() if r.get("ok")]
+        fails = [r for r in results.values() if not r.get("ok")]
+        self.assertEqual(len(oks), 1, results)
+        self.assertEqual(len(fails), 1, results)
+        self.assertIn("already exists", " ".join(fails[0]["errors"]))
+        self.assertEqual((output / patch_name).read_bytes(), FAKE_ESP)
 
 
 class StagingProfile(Base):
