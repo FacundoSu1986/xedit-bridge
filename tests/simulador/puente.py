@@ -28,6 +28,9 @@ def perfil(cfg: Config, modelo: Modelo, textos: bool = True) -> Profile:
         strings["skyrim_english.strings"] = labgate.capture(
             datos / "Strings" / "skyrim_english.strings"
         )
+    (datos.parent / "manifest.json").write_text(
+        json.dumps({"instance": "MO2", "profile": "P", "source": "mo2"}), encoding="utf-8"
+    )
     return Profile(
         orden[-1],
         datos,
@@ -59,6 +62,7 @@ class Simulacion:
         kill_after_sentinel=False,
         files=None,
         prelude="",
+        cache=None,
     ) -> RunResult:
         session = self.cfg.work_dir / "runs" / uuid4().hex[:16]
         session.mkdir(parents=True)
@@ -73,6 +77,10 @@ class Simulacion:
             modelo = Modelo.desde(profile.data_path, profile.plugins)
             self.sesiones.append(modelo)
             final = ejecutar(codigo, Motor(modelo))
+            escrito = session.parent.parent / "patches"
+            if self.alterar and files:
+                for parche in escrito.glob("*/written.esp"):
+                    parche.write_bytes(self.alterar(parche.read_bytes()))
         datos = json.loads(salida.read_text(encoding="utf-8-sig")) if salida.is_file() else {}
         bien = "exit" in final and datos.get("ok") is True and datos.get("done") is True
         error = None if "exit" in final else str(final)

@@ -240,6 +240,9 @@
   "Inc": 1,
   "Pos": 2,
   "Copy": 3,
-  "Length": 1
+  "Length": 1,
+  "StrToInt64": 1,
+  "Dec": 1,
+  "Chr": 1
  }
 }

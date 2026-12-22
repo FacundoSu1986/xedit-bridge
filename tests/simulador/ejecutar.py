@@ -59,6 +59,10 @@ def ejecutar(codigo: str, motor: Motor, limite: float = 60) -> dict:
     return {"fatal": "el intérprete terminó sin respuesta"}
 
 
+#: Pueden preceder a un paréntesis sin ser una llamada.
+PALABRAS = frozenset("and div else if in mod not or then until while".split())
+
+
 def llamadas(codigo: str) -> list[tuple[str, int]]:
     """Llamadas ``Nombre(args)`` del script con su cantidad de argumentos (sin literales)."""
     limpio = re.sub(r"\{[^}]*\}|//[^\n]*", " ", re.sub(r"'(?:[^']|'')*'", "''", codigo))
@@ -76,5 +80,6 @@ def llamadas(codigo: str) -> list[tuple[str, int]]:
             if nivel and not c.isspace():
                 vacio = False
             i += 1
-        halladas.append((m.group(1), 0 if vacio else comas + 1))
+        if m.group(1).lower() not in PALABRAS:
+            halladas.append((m.group(1), 0 if vacio else comas + 1))
     return halladas

@@ -70,7 +70,8 @@ _IDENT = {
 }
 _VERSION = {
     "type": "string",
-    "description": "read this plugin's version of the record (default: the winning one)",
+    "description": "read this plugin's version of the record. Default: the plugin named in "
+    "ident, or the winning version for an EditorID or an 8-digit FormID",
 }
 _PROFILE = {
     "type": "string",

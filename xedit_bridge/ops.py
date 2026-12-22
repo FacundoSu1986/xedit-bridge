@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import time
+from typing import NamedTuple
 
 from . import config as cfgmod
 from . import fsx, pascal
@@ -12,6 +13,8 @@ from .runner import Bridge, RunResult
 
 #: 8 hex digits = an absolute (load-order) FormID, e.g. 05000804
 HEX8_RE = re.compile(r"^(?:0x|\$)?[0-9a-fA-F]{8}$")
+#: a local FormID typed without its plugin, e.g. 012EB7
+LOCAL_RE = re.compile(r"^[0-9][0-9a-fA-F]{3,5}$")
 #: plugin:localid, e.g. Example.esp:000804
 PREFIX_RE = re.compile(r"^(?P<plugin>[^:\\/]+):(?P<id>(?:0[xX]|\$)?[0-9a-fA-F]+)$")
 SIGNATURE_RE = re.compile(r"^[A-Za-z0-9_]{4}$")
@@ -80,6 +83,9 @@ def parse_ident(ident: str, plugin: str | None = None) -> tuple[str | None, str,
     if re.match(r"(?i)^[^:]+\.(?:esp|esm|esl):", ident):
         raise ValueError("FormID inválido para el plugin indicado")
     if ident.startswith(("0x", "0X", "$")) or HEX8_RE.match(ident):
+        return plugin, "formid", _formid(ident)
+    if LOCAL_RE.match(ident):
+        # Un número local sin su plugin: buscarlo como EditorID daría un error engañoso.
         return plugin, "formid", _formid(ident)
     return plugin, "edid", ident
 
@@ -175,6 +181,16 @@ def diff_versions(versions: list[dict], fields: list[str]) -> list[dict]:
 
 def _captured(prof) -> int:
     return (prof.data_path.parent / "manifest.json").stat().st_mtime_ns
+
+
+class _Located(NamedTuple):
+    """Un registro por buscar: copia, plugin que lo nombra y, si se pidió, otra versión."""
+
+    prof: cfgmod.Profile
+    plugin: str | None
+    kind: str
+    value: str
+    version: str | None
 
 
 class Ops:
@@ -293,18 +309,41 @@ class Ops:
         """Full element tree of one record: the plugin's version or the winning one."""
         try:
             max_nodes = _bounded("max_nodes", max_nodes, NODES_RANGE)
-            prof, target, kind, value = self._locate(ident, plugin, profile)
+            at = self._locate(ident, plugin, profile)
         except ValueError as exc:
             return RunResult(ok=False, error=str(exc))
-        return self._run(pascal.body_record(value, kind, target, max_nodes), prof, timeout)
+        body = pascal.body_record(at.value, at.kind, at.plugin, max_nodes, at.version)
+        result = self._run(body, at.prof, timeout)
+        for item in result.data.get("record") or []:
+            self._note_version(item)
+        return result
+
+    @staticmethod
+    def _note_version(item: dict) -> None:
+        """Avisar cuando la versión leída no es la que se ve en el juego."""
+        winner = item.get("winner_file")
+        if winner and item.get("file") and winner != item["file"]:
+            item["note"] = (
+                f"{winner} overrides this version in the game; ask again with plugin={winner!r} "
+                "to read the winning one"
+            )
 
     def _locate(self, ident, plugin, profile, snapshot_id=None):
-        """(copia, plugin pedido o None, tipo, valor) para buscar un registro."""
-        pinned, kind, value = parse_ident(ident, _plugin_name(plugin))
-        prof = self._profile(profile, pinned, snapshot_id=snapshot_id)
+        """Resolver dónde y cómo buscar un registro.
+
+        Con ``Skyrim.esm:012EB7`` y ``plugin=Armas.esp`` se pide la versión que Armas.esp
+        tiene de ese registro.
+        """
+        plugin = _plugin_name(plugin)
+        version = None
+        match = PREFIX_RE.match(_text("ident", ident, MAX_IDENT).strip())
+        if match and plugin and match["plugin"].strip().lower() != plugin.lower():
+            version, plugin = plugin, None
+        pinned, kind, value = parse_ident(ident, plugin)
+        prof = self._profile(profile, version or pinned, snapshot_id=snapshot_id)
         if kind == "formid" and pinned is None and not HEX8_RE.match(value):
             raise ValueError(f"local FormID {value} needs its plugin, e.g. Skyrim.esm:{value}")
-        return prof, _in_order(prof, pinned), kind, value
+        return _Located(prof, _in_order(prof, pinned), kind, value, _in_order(prof, version))
 
     def element(
         self,
@@ -319,11 +358,13 @@ class Ops:
         try:
             max_children = _bounded("max_children", max_children, LIMIT_RANGE)
             path = _path(path)
-            prof, target, kind, value = self._locate(ident, plugin, profile)
+            at = self._locate(ident, plugin, profile)
         except ValueError as exc:
             return RunResult(ok=False, error=str(exc))
-        body = pascal.body_element(value, kind, target, path, max_children)
-        return self._run(body, prof, timeout)
+        body = pascal.body_element(at.value, at.kind, at.plugin, path, max_children, at.version)
+        result = self._run(body, at.prof, timeout)
+        self._note_version(result.data)
+        return result
 
     def references(
         self,
@@ -336,7 +377,7 @@ class Ops:
         """Records that use this one."""
         try:
             limit = _bounded("limit", limit, LIMIT_RANGE)
-            prof, target, kind, value = self._locate(ident, plugin, profile)
+            at = self._locate(ident, plugin, profile)
         except ValueError as exc:
             return RunResult(ok=False, error=str(exc))
         # Calcular las referencias de Skyrim.esm tarda minutos. SSEEdit guarda el resultado
@@ -344,8 +385,8 @@ class Ops:
         # El motor antepone la ruta tal cual al nombre del archivo: 'r' es un prefijo.
         folder = self.cfg.work_dir / "refcache"
         self._tidy_cache(folder, 30 * 86400)
-        body = pascal.body_references(value, kind, target, limit)
-        result = self._run(body, prof, timeout, cache=folder / "r")
+        body = pascal.body_references(at.value, at.kind, at.plugin, limit)
+        result = self._run(body, at.prof, timeout, cache=folder / "r")
         if not result.ok:
             # Una sesión interrumpida puede dejar un archivo a medias.
             self._tidy_cache(folder, 0)
@@ -404,11 +445,11 @@ class Ops:
         try:
             max_nodes = _bounded("max_nodes", max_nodes, NODES_RANGE)
             fields = _validate_fields(fields)
-            prof, target, kind, value = self._locate(ident, plugin, profile, snapshot_id)
+            at = self._locate(ident, plugin, profile, snapshot_id)
         except ValueError as exc:
             return RunResult(ok=False, error=str(exc))
-        body = pascal.body_conflict(value, kind, target, fields, max_nodes)
-        result = self._run(body, prof, timeout)
+        body = pascal.body_conflict(at.value, at.kind, at.plugin, fields, max_nodes)
+        result = self._run(body, at.prof, timeout)
         if result.ok and isinstance(result.data.get("versions"), list):
             paths = [path for _key, path in fields]
             result.data["diff"] = diff_versions(result.data["versions"], paths)

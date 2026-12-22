@@ -617,6 +617,9 @@ def body_create(plan_path: str, out_path: str) -> str:
       if pl.S['description'] <> '' then
         SetEditValue(XA_Child(el, 'SNAM - Description', True), pl.S['description']);
       CleanMasters(XA_U);
+      {{ CleanMasters tambien quita Skyrim.esm si nada lo usa; el juego lo espera. }}
+      if not HasMaster(XA_U, wbGameMasterEsm) then
+        AddMasterIfMissing(XA_U, wbGameMasterEsm);
       SortMasters(XA_U);
       for i := 0 to recs.Count - 1 do
         if XA_Keys.Contains(recs.O[i].S['key']) then begin

@@ -876,16 +876,17 @@ def body_record(
     kind: str,
     plugin: str | None,
     max_nodes: int = 400,
+    version: str | None = None,
 ) -> str:
     return f"""
-    {_find(kind, ident, plugin)}
+    {_find(kind, ident, plugin, version)}
     if Assigned(r) then begin
       it := XB_R.A['record'].AddObject;
       it.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
       it.S['sig'] := Signature(r);
       it.S['edid'] := EditorID(r);
       it.S['file'] := GetFileName(GetFile(r));
-      s := {pliteral(plugin or "")};
+      s := {pliteral(version or plugin or "")};
       it.S['requested_file'] := s;
       if (s <> '') and not XB_Same(GetFileName(GetFile(r)), s) then
         it.S['warning'] := 'record resolved in ' + GetFileName(GetFile(r)) + ', not in ' + s;
@@ -978,27 +979,49 @@ def _lookup(kind: str, ident: str) -> str:
     return f"{call}(f, {pliteral(ident)})"
 
 
-def _find(kind: str, ident: str, plugin: str | None) -> str:
-    """Dejar en ``r`` el registro pedido: el del plugin indicado o la versión ganadora."""
+def _find(kind: str, ident: str, plugin: str | None, version: str | None = None) -> str:
+    """Dejar en ``r`` el registro pedido: el del plugin indicado o la versión ganadora.
+
+    ``version`` elige la copia de otro plugin: ``Skyrim.esm:012EB7`` tal como lo deja
+    ``Armas.esp``.
+    """
     if plugin is None:
         return f"r := XB_Winner({pliteral(kind)}, {pliteral(ident)});"
-    return f"""r := nil;
+    code = f"""r := nil;
     f := XB_File({pliteral(plugin)});
     if Assigned(f) then
       r := {_lookup(kind, ident)};"""
+    if version is None:
+        return code
+    return f"""{code}
+    if Assigned(r) then begin
+      f := XB_File({pliteral(version)});
+      if Assigned(f) then begin
+        r := XB_OverrideIn(f, r);
+        if not Assigned(r) then
+          XB_Fail({pliteral(version)} + ' does not change this record');
+      end else
+        r := nil;
+    end;"""
 
 
 def body_element(
-    ident: str, kind: str, plugin: str | None, path: str, max_children: int = 200
+    ident: str,
+    kind: str,
+    plugin: str | None,
+    path: str,
+    max_children: int = 200,
+    version: str | None = None,
 ) -> str:
     """Describe one element: value, options it accepts, children and link target."""
     return f"""
-    {_find(kind, ident, plugin)}
+    {_find(kind, ident, plugin, version)}
     if Assigned(r) then begin
       XB_R.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
       XB_R.S['sig'] := Signature(r);
       XB_R.S['edid'] := XB_Edid(r);
       XB_R.S['file'] := GetFileName(GetFile(r));
+      XB_R.S['winner_file'] := GetFileName(GetFile(WinningOverride(MasterOrSelf(r))));
       s := {pliteral(path)};
       XB_R.S['path'] := s;
       if s = '' then
@@ -1156,6 +1179,7 @@ def body_patch_create(
         w := WinningOverride(t);
         u := AddNewFileName({pliteral(patch_name)});
         if Assigned(u) then begin
+          AddMasterIfMissing(u, wbGameMasterEsm);
           AddMasterIfMissing(u, {pliteral(master_file)});
           {{ Recorre todos los campos: un registro puede usar keywords, efectos o
             texturas de plugins distintos de su master. }}

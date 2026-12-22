@@ -3,11 +3,13 @@
 import io
 import json
 import sys
+import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from xedit_bridge import config, mcp_server, native, safety
+from xedit_bridge import authoring, config, mcp_server, native, safety
 from xedit_bridge.runner import RunResult
 
 
@@ -252,3 +254,117 @@ class Servidor(unittest.TestCase):
                 mcp_server.serve()
             self.assertIs(sys.stdout, salida)
             self.assertIsNone(mcp_server._OUT)
+
+
+class Trabajos(unittest.TestCase):
+    """Los clientes MCP cortan una llamada larga; la operación debe sobrevivir."""
+
+    def setUp(self):
+        self.enterContext(patch.object(mcp_server, "WAIT_SECONDS", 0.05))
+        with patch.object(config, "load", return_value=config.Config(Path("prueba"), {})):
+            self.servidor = mcp_server.Server()
+        self.servidor.ops = Mock(spec=mcp_server.Ops)
+        self.seguir = threading.Event()
+        self.addCleanup(self.seguir.set)
+
+        def lento(*_args, **_kwargs):
+            self.seguir.wait(20)
+            return RunResult(True, data={"listo": 1})
+
+        self.servidor.ops.plugins.side_effect = lento
+
+    def terminar(self, trabajo):
+        self.seguir.set()
+        self.assertTrue(self.servidor.jobs[-1].done.wait(20))
+        return contenido(self.servidor.call("xedit_job", {"job_id": trabajo}))
+
+    def test_una_operacion_larga_se_retoma_con_su_identificador(self):
+        inicio = contenido(self.servidor.call("xedit_plugins", {}))
+        self.assertEqual(inicio["status"], "running")
+        self.assertEqual(contenido(self.servidor.call("xedit_job", {}))["job_id"], inicio["job_id"])
+        self.assertEqual(self.terminar(inicio["job_id"])["untrusted_data"], {"listo": 1})
+        self.servidor.ops.plugins.assert_called_once()
+
+    def test_repetir_la_llamada_no_abre_otra_sesion(self):
+        primero = contenido(self.servidor.call("xedit_plugins", {}))
+        segundo = contenido(self.servidor.call("xedit_plugins", {}))
+        self.assertEqual(primero["job_id"], segundo["job_id"])
+        self.seguir.set()
+        self.servidor.jobs[-1].done.wait(20)
+        final = contenido(self.servidor.call("xedit_plugins", {}))
+        self.assertEqual(final["untrusted_data"], {"listo": 1})
+        self.servidor.ops.plugins.assert_called_once()
+        # Entregado el resultado, la misma llamada es una consulta nueva.
+        self.servidor.call("xedit_plugins", {})
+        self.assertEqual(self.servidor.ops.plugins.call_count, 2)
+
+    def test_otra_operacion_espera_su_turno_y_el_estado_responde_siempre(self):
+        trabajo = contenido(self.servidor.call("xedit_plugins", {}))["job_id"]
+        ocupado = self.servidor.call("xedit_query", {"signature": "WEAP"})
+        self.assertTrue(ocupado["isError"])
+        self.assertIn(trabajo, contenido(ocupado)["errors"][0])
+        self.servidor.ops.query.assert_not_called()
+        with patch.object(config.Config, "status", return_value={"game": "sse"}):
+            self.assertFalse(self.servidor.call("xedit_status", {})["isError"])
+
+    def test_errores_de_trabajos(self):
+        self.assertTrue(self.servidor.call("xedit_job", {})["isError"])
+        self.assertTrue(self.servidor.call("xedit_job", {"job_id": "x"})["isError"])
+        self.servidor.ops.record.side_effect = ZeroDivisionError("interno")
+        with (
+            patch.object(mcp_server, "WAIT_SECONDS", 20),
+            patch.object(sys, "stderr", io.StringIO()),
+        ):
+            respuesta = self.servidor.call("xedit_record", {"ident": "A"})
+        self.assertTrue(respuesta["isError"])
+        self.assertIn("interno", contenido(respuesta)["errors"][0])
+
+
+class Escritura(unittest.TestCase):
+    PLAN = {"name": "A.esp", "records": [{"record": "IronSword", "from": "Skyrim.esm"}]}
+
+    def setUp(self):
+        temporal = tempfile.TemporaryDirectory()
+        self.addCleanup(temporal.cleanup)
+        self.raiz = Path(temporal.name).resolve()
+        self.cfg = config.Config(self.raiz / "root", {})
+        self.cfg.root.mkdir()
+        with patch.object(config, "load", return_value=self.cfg):
+            self.servidor = mcp_server.Server()
+        self.servidor.ops = Mock(spec=mcp_server.Ops)
+        self.servidor.ops.patch.return_value = RunResult(True)
+        self.servidor.ops.refresh_snapshot.return_value = RunResult(True)
+
+    def nombres(self):
+        return {t["name"] for t in self.servidor.tools()}
+
+    def test_las_herramientas_de_escritura_siguen_al_permiso_de_la_persona(self):
+        escritura = {t["name"] for t in mcp_server.WRITE_TOOLS}
+        self.assertFalse(self.nombres() & escritura)
+        self.assertTrue(self.servidor.dispatch("xedit_patch_create", self.PLAN)["isError"])
+        self.servidor.ops.patch.assert_not_called()
+        authoring.enable(self.cfg, self.raiz / "Parches")
+        self.assertTrue(escritura <= self.nombres())
+        self.assertFalse(self.servidor.dispatch("xedit_refresh", {})["isError"])
+        authoring.disable(self.cfg)
+        self.assertFalse(self.nombres() & escritura)
+        self.assertTrue(self.servidor.dispatch("xedit_refresh", {})["isError"])
+
+    def test_el_plan_llega_completo_y_sin_argumentos_ajenos(self):
+        authoring.enable(self.cfg, self.raiz / "Parches")
+        self.servidor.dispatch("xedit_patch_preview", dict(self.PLAN, timeout=60))
+        llamada = self.servidor.ops.patch.call_args
+        self.assertEqual(llamada.args[0], self.PLAN)
+        self.assertTrue(llamada.kwargs["preview"])
+        como_texto = dict(self.PLAN, records=json.dumps(self.PLAN["records"]), replace=True)
+        self.servidor.dispatch("xedit_patch_create", como_texto)
+        llamada = self.servidor.ops.patch.call_args
+        self.assertEqual(llamada.args[0], self.PLAN)
+        self.assertEqual((llamada.kwargs["preview"], llamada.kwargs["replace"]), (False, True))
+
+    def test_el_ejemplo_de_la_descripcion_es_un_plan_valido(self):
+        ejemplo = json.loads(mcp_server._EXAMPLE.split("Example: ")[1])
+        self.assertEqual(
+            authoring.compile_plan(ejemplo)["records"][0]["edits"][0]["path"],
+            "DATA - Game Data\\Damage",
+        )

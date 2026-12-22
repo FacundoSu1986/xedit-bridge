@@ -289,7 +289,7 @@ def compile_plan(plan: Any) -> dict[str, Any]:
     """Validar el plan completo y dejarlo en la forma que lee el programa Pascal."""
     plan = _known(plan, "plan", ("name", "light", "author", "description", "records"))
     name = _string(plan.get("name"), "plan.name", 80).strip()
-    if not name.lower().endswith(".esp"):
+    if "." + name.rpartition(".")[2].lower() not in (".esp", ".esm", ".esl"):
         name += ".esp"
     _need(
         bool(_NAME_RE.fullmatch(name)),
