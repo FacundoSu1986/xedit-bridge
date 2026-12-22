@@ -442,6 +442,31 @@ def changes(before: list[dict], after: list[dict]) -> list[dict[str, str]]:
     return result
 
 
+#: Listas con contador propio. Uno equivocado puede cerrar el juego y no es un error para el motor.
+_COUNTERS = {
+    "KWDA - Keywords": "KSIZ - Keyword Count",
+    "Items": "COCT - Count",
+    "Leveled List Entries": "LLCT - Count",
+    "Actor Effects": "SPCT - Count",
+    "Perks": "PRKZ - Perk Count",
+}
+
+
+def _bad_counters(nodes: list[dict]) -> list[str]:
+    """Contadores que no coinciden con la cantidad de entradas de su lista."""
+    values = {str(n.get("p", "")): str(n.get("v", "")) for n in nodes}
+    children = Counter(path.rpartition("\\")[0] for path in values)
+    problems = []
+    for path in values:
+        parent, _, name = path.rpartition("\\")
+        if name in _COUNTERS:
+            counter = f"{parent}\\{_COUNTERS[name]}" if parent else _COUNTERS[name]
+            got = values.get(counter, "missing")
+            if got != str(children[path]):
+                problems.append(f"{counter} is {got} but the list has {children[path]} entries")
+    return problems
+
+
 def _planned(path: str, record: dict) -> bool:
     """¿El cambio cae dentro de un elemento que el plan pidió tocar?"""
     top = path.split("\\")[0].lower()
@@ -772,6 +797,12 @@ class _Build:
                     f"record {record['key']} was not stored as planned: "
                     + json.dumps(diff[:5], ensure_ascii=False)
                 )
+            known = _bad_counters(result.get("before") or [])
+            problems += [
+                f"record {record['key']}: {problem}"
+                for problem in _bad_counters(stored.get("tree") or [])
+                if problem not in known
+            ]
         if data.get("patch_record_count") != created.get("patch_record_count"):
             problems.append("the written file has a different number of records")
         if problems:

@@ -41,3 +41,24 @@ jobs:
           ruff format --check .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           mypy xedit_bridge bridge.py run_admit.py run_mcp.py
+
+  # Ejecuta los programas Pascal en el intérprete que incluye SSEEdit, sobre un modelo del motor.
+  interprete:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compilar el intérprete
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -q -y --no-install-recommends fp-compiler fp-units-base fp-units-fcl
+          python tests/simulador/construir.py "$RUNNER_TEMP/sim" | tee construir.log
+          echo "XEDIT_SIM_HOST=$(tail -n 1 construir.log)" >> "$GITHUB_ENV"
+      - name: Pruebas con el intérprete
+        run: python -B -m unittest discover -s tests -v

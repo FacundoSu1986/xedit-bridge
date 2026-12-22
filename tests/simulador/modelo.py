@@ -68,18 +68,15 @@ def lista(nombre, entrada, firma="", ordenada=False, contador=""):
 
 EDID = valor("EDID - Editor ID", firma="EDID")
 FULL = valor("FULL - Name", "lstring", "FULL")
-CLAVES = opcional(
-    "Keywords",
-    [
-        valor("KSIZ - Keyword Count", "entero", "KSIZ"),
-        lista(
-            "KWDA - Keywords",
-            valor("Keyword", "ref", firmas=("KYWD",)),
-            "KWDA",
-            True,
-            "KSIZ - Keyword Count",
-        ),
-    ],
+CLAVES = (
+    valor("KSIZ - Keyword Count", "entero", "KSIZ"),
+    lista(
+        "KWDA - Keywords",
+        valor("Keyword", "ref", firmas=("KYWD",)),
+        "KWDA",
+        True,
+        "KSIZ - Keyword Count",
+    ),
 )
 ARTICULOS = lista(
     "Items",
@@ -101,7 +98,7 @@ ESQUEMA: dict[str, tuple[Def, ...]] = {
     "WEAP": (
         EDID,
         FULL,
-        CLAVES,
+        *CLAVES,
         valor("DESC - Description", "lstring", "DESC"),
         estructura(
             "DATA - Game Data",
@@ -121,7 +118,7 @@ ESQUEMA: dict[str, tuple[Def, ...]] = {
         ),
         valor("TNAM - Template", "ref", "TNAM", firmas=("WEAP",)),
     ),
-    "MISC": (EDID, FULL, CLAVES),
+    "MISC": (EDID, FULL, *CLAVES),
     "KYWD": (EDID, valor("CNAM - Color", "entero", "CNAM")),
     "GLOB": (
         EDID,

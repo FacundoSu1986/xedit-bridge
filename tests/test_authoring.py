@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from tests.fixtures import plugin
 from tests.simulador.ejecutar import host
-from tests.simulador.modelo import Modelo
+from tests.simulador.modelo import Elemento, Modelo
 from tests.simulador.puente import perfil, simulado
 from xedit_bridge import authoring, fsx, ops
 from xedit_bridge.config import Config
@@ -206,7 +206,7 @@ def mundo():
     espada.agregar("EDID").v = "IronSword"
     espada.agregar("FULL").v = "@"
     espada.ruta(DANO).v = 7
-    espada.agregar("Keywords").agregar("KWDA").hijos[0].v = clave.identidad
+    espada.agregar("KWDA").hijos[0].v = clave.identidad
     lista = base.nuevo("LVLI", 0x9000)
     lista.agregar("EDID").v = "LItemSword"
     cofre = base.nuevo("CONT", 0x9100)
@@ -224,7 +224,7 @@ def mundo():
     ultimo = m.archivo("Ultimo.esp", ["Skyrim.esm", "Ligero.esp"])
     daga = ultimo.nuevo("WEAP", 0x800)
     daga.agregar("EDID").v = "Daga"
-    daga.agregar("Keywords").agregar("KWDA").hijos[0].v = propia.identidad
+    daga.agregar("KWDA").hijos[0].v = propia.identidad
     return m
 
 
@@ -288,7 +288,7 @@ class Creacion(unittest.TestCase):
                 "editor_id": "MiEspada",
                 "edits": [
                     {"path": "FULL - Name", "value": "Espada ñandú 🚗"},
-                    {"action": "add", "path": "Keywords\\KWDA - Keywords", "value": "@clave"},
+                    {"action": "add", "path": "KWDA - Keywords", "value": "@clave"},
                 ],
             },
             {"op": "new", "key": "clave", "signature": "KYWD", "editor_id": "MiClave"},
@@ -348,7 +348,7 @@ class Creacion(unittest.TestCase):
             {
                 "record": "IronSword",
                 "edits": [
-                    {"action": "remove", "path": "Keywords\\KWDA", "ref": "WeapTypeSword"},
+                    {"action": "remove", "path": "KWDA", "ref": "WeapTypeSword"},
                     {"action": "copy", "path": "DATA - Game Data", "from": "Skyrim.esm"},
                     {"action": "flags", "path": "DNAM - Data\\Flags", "on": ["Non-playable"]},
                     {"path": "DNAM - Data\\Animation Type", "value": "Bow"},
@@ -417,6 +417,15 @@ class Creacion(unittest.TestCase):
         informe = self.crear(cambio(), alterar=alterar)
         self.assertFalse(informe["ok"])
         self.assertIn("not stored as planned", informe["errors"][0])
+        self.assertEqual(list(self.salida.iterdir()), [])
+
+    def test_un_contador_equivocado_no_se_publica(self):
+        agrega = {"action": "add", "path": "KWDA - Keywords", "ref": "ClaveLigera"}
+        pedido = {"record": "Skyrim.esm:012EB7", "edits": [agrega]}
+        with patch.object(Elemento, "contar", lambda self: None):
+            informe = self.crear(pedido)
+        self.assertFalse(informe["ok"])
+        self.assertIn("the list has 2 entries", informe["errors"][0])
         self.assertEqual(list(self.salida.iterdir()), [])
 
     def test_rehacer_solo_lo_propio_y_sin_cambios_ajenos(self):

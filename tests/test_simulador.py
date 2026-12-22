@@ -115,7 +115,7 @@ class Consultas(unittest.TestCase):
     def test_registro_con_rutas_reutilizables(self):
         datos = self.datos("record", "Ultimo.esp:800")
         rutas = [n["p"] for n in datos["record"][0]["tree"]]
-        self.assertIn("Keywords\\KWDA - Keywords\\[0]", rutas)
+        self.assertIn("KWDA - Keywords\\[0]", rutas)
         for ruta in rutas:
             self.assertTrue(self.datos("element", "Ultimo.esp:800", ruta)["exists"], ruta)
 
@@ -178,7 +178,7 @@ class Consultas(unittest.TestCase):
         self.assertIn("Bow", json.dumps(opciones))
         marcas = self.datos("element", "IronSword", "DNAM - Data\\Flags")
         self.assertIn("Non-playable", json.dumps(marcas))
-        clave = self.datos("element", "IronSword", "Keywords\\KWDA - Keywords\\[0]")
+        clave = self.datos("element", "IronSword", "KWDA - Keywords\\[0]")
         self.assertIn("WeapTypeSword", json.dumps(clave))
 
     def test_referencias(self):
@@ -202,7 +202,7 @@ class Consultas(unittest.TestCase):
         armas.masters.append("Ligero.esp")
         self.modelo.archivos.remove(armas)
         self.modelo.archivos.append(armas)
-        clave = armas.registros[0].hijo("Keywords").hijo("KWDA").hijos[0]
+        clave = armas.registros[0].hijo("KWDA").hijos[0]
         clave.v = ("Ligero.esp", 0x802)
         prof = perfil(self.cfg, self.modelo)
         with simulado(self.cfg, prof):
