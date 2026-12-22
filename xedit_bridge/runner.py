@@ -17,7 +17,13 @@ from . import config as cfgmod
 from . import dialogs as dialog_policy
 from . import labgate, locks, pascal, procs, win32gui
 
-MINIMAL_INI = "[General]\nsLanguage=ENGLISH\n"
+#: Tiempo para que el motor termine de escribir result.json antes de cerrarlo (modo creación).
+RESULT_GRACE = 20.0
+
+
+def minimal_ini(language: str) -> str:
+    """El motor toma de aquí el idioma de los textos y la codificación al escribir."""
+    return f"[General]\nsLanguage={language.upper()}\n"
 
 
 @dataclass
@@ -42,21 +48,27 @@ class Bridge:
     def __init__(self, cfg: cfgmod.Config):
         self.cfg = cfg
 
-    def _prepare(self, profile: cfgmod.Profile) -> Path:
+    def _prepare(self, profile: cfgmod.Profile, plugins: list[str] | None = None) -> Path:
         session = self.cfg.work_dir / "runs" / uuid.uuid4().hex[:16]
         labgate.physical(session)
         session.mkdir(parents=True, exist_ok=False)
         # La limpieza toma el mismo mutex Data que el motor antes de tocar una sesión.
+        copy = profile.data_path.parent
         labgate.write(
             session / "owner.json",
-            {"admission_id": profile.data_path.parent.name, "session_id": session.name},
+            {
+                "admission_id": copy.name,
+                "kind": copy.parent.name,
+                "session_id": session.name,
+            },
         )
         for name in ("scripts", "settings", "backups", "temp", "saves", "ini", "cache"):
             (session / name).mkdir()
+        # Sin BOM el motor lee el archivo como ANSI y pierde los nombres con acentos.
         (session / "plugins.txt").write_text(
-            "".join(f"*{n}\n" for n in profile.plugins), encoding="utf-8"
+            "".join(f"*{n}\n" for n in plugins or profile.plugins), encoding="utf-8-sig"
         )
-        (session / "ini/game.ini").write_text(MINIMAL_INI, encoding="utf-8")
+        (session / "ini/game.ini").write_text(minimal_ini(profile.language), encoding="utf-8")
         return session
 
     @staticmethod
@@ -68,12 +80,15 @@ class Bridge:
 
     def run(
         self,
-        body: str,
+        body: str | Callable[[Path], str],
         profile: cfgmod.Profile,
         timeout: int | None = None,
         *,
         gate: Callable[[cfgmod.Config, cfgmod.Profile, Path], Any] | None = None,
         kill_after_sentinel: bool = False,
+        files: dict[str, Any] | None = None,
+        prelude: str = "",
+        cache: Path | None = None,
     ) -> RunResult:
         """Run one engine script under the staging-integrity gate (Fase 1).
 
@@ -84,6 +99,10 @@ class Bridge:
         terminated as soon as ``result.json`` appears instead of asking xEdit
         to close -- closing a session that holds a modified plugin pops the
         save-selection dialog, which this process must never touch.
+        ``files`` are JSON documents written into the session folder before the
+        launch. A ``body`` that needs their path is a function of that folder.
+        ``prelude`` adds constant Pascal functions (see ``authoring_pas``).
+        ``cache`` replaces the private folder of the engine's reference cache.
         """
         mutex = locks.ProcessMutex(locks.name_for(profile.data_path))
         session = None
@@ -92,11 +111,21 @@ class Bridge:
             timeout = self.cfg.bound_timeout(timeout)
             self.acquire_data(mutex, timeout)
             session = self._prepare(profile)
+            for name, value in (files or {}).items():
+                labgate.write(session / name, value)
             with (gate or labgate.transaction)(
                 self.cfg, profile, session / "integrity"
             ) as observed:
+                source = body if isinstance(body, str) else body(session)
                 result = self._run_locked(
-                    body, profile, timeout, session, observed, kill_after_sentinel
+                    source,
+                    profile,
+                    timeout,
+                    session,
+                    observed,
+                    kill_after_sentinel,
+                    prelude,
+                    cache,
                 )
             return result
         except (ValueError, OSError, RuntimeError) as exc:
@@ -110,13 +139,23 @@ class Bridge:
         finally:
             mutex.release()
 
-    def _run_locked(self, body, profile, timeout, session, observed, kill_after_sentinel=False):
+    def _run_locked(
+        self,
+        body,
+        profile,
+        timeout,
+        session,
+        observed,
+        kill_after_sentinel=False,
+        prelude="",
+        cache=None,
+    ):
         warnings: list[str] = []
         run_id = session.name
         out_json = session / "result.json"
         task_pas = session / "scripts" / "XBTask.pas"
         try:
-            source = pascal.render(body, str(out_json), run_id)
+            source = pascal.render(body, str(out_json), run_id, prelude)
             task_pas.write_text(source, encoding="ascii")
         except (ValueError, UnicodeEncodeError) as exc:
             return RunResult(
@@ -138,7 +177,7 @@ class Bridge:
             f"-P:{session / 'plugins.txt'}",
             f"-D:{profile.data_path}",
             f"-S:{session / 'scripts'}",
-            f"-C:{session / 'cache'}",
+            f"-C:{cache or session / 'cache'}",
             f"-B:{session / 'backups'}",
             f"-T:{session / 'temp'}",
             f"-M:{session / 'settings'}",
@@ -146,6 +185,9 @@ class Bridge:
             f"-I:{session / 'ini' / 'game.ini'}",
             f"-R:{log}",
             "-nobuildrefs",
+            # Sin esta opción el motor solo indexa el EditorID de los GMST y buscar
+            # cualquier otro registro por su nombre no encuentra nada.
+            "-TrackAllEditorID",
         ]
         (session / "cmd.txt").write_text(subprocess.list2cmdline(cmd), encoding="utf-8")
 
@@ -195,11 +237,19 @@ class Bridge:
                     break
                 # Export-create mode: the sentinel means FileWriteToStream has
                 # already flushed the patch bytes. Stop the watcher before
-                # -autoexit can raise its save-selection dialog, then leave;
-                # the read retries below cover a half-written result.json.
+                # -autoexit can raise its save-selection dialog, then leave.
+                # The file shows up before it is complete: killing the engine
+                # at that point would truncate a valid report.
                 if kill_after_sentinel and out_json.is_file():
                     stop.set()
                     watcher.join(timeout=2)
+                    grace = min(deadline, time.monotonic() + RESULT_GRACE)
+                    while (
+                        not _complete(out_json, run_id)
+                        and proc.poll() is None
+                        and time.monotonic() < grace
+                    ):
+                        time.sleep(0.05)
                     timed_out = time.monotonic() >= deadline
                     break
                 if _settled(out_json):
@@ -417,6 +467,15 @@ def _kill(proc: subprocess.Popen) -> None:
         proc.wait(timeout=5)
     except (OSError, subprocess.TimeoutExpired):
         pass
+
+
+def _complete(path: Path, run_id: str) -> bool:
+    """El informe ya se puede leer entero y lleva la marca final de esta sesión."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    return isinstance(data, dict) and data.get("run_id") == run_id and data.get("done") is True
 
 
 def _settled(path: Path) -> bool:

@@ -20,11 +20,11 @@ class Literales(unittest.TestCase):
             ("a'b", "'a''b'"),
             ("ñ\n", "#241 + #10"),
             ("A\tB", "'A' + #9 + 'B'"),
+            ("’", "#8217"),
+            ("🚗", "#55357 + #56983"),
         ]:
             with self.subTest(texto=texto):
                 self.assertEqual(pascal.pliteral(texto), esperado)
-        with self.assertRaises(ValueError):
-            pascal.pliteral("🚗")
 
     def test_un_dato_no_se_reinterpreta_como_plantilla(self):
         dato = "@PRELUDE@@BODY@@OUT@@RUNID@"

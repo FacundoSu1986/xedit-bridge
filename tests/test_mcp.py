@@ -96,6 +96,9 @@ class Transporte(unittest.TestCase):
 class Servidor(unittest.TestCase):
     OPERACIONES = {
         "xedit_plugins": ("plugins", {}),
+        "xedit_plugin_contents": ("contents", {"plugin": "Prueba.esp"}),
+        "xedit_element": ("element", {"ident": "Prueba.esp:000804"}),
+        "xedit_references": ("references", {"ident": "Prueba.esp:000804"}),
         "xedit_query": ("query", {"signature": "WEAP"}),
         "xedit_record": ("record", {"ident": "Prueba.esp:000804"}),
         "xedit_check": ("check", {}),
@@ -122,7 +125,9 @@ class Servidor(unittest.TestCase):
             herramientas = {
                 t["name"]: t["inputSchema"]["properties"] for t in self.servidor.tools()
             }
-            self.assertEqual(set(herramientas), set(self.OPERACIONES) | {"xedit_status"})
+            self.assertEqual(
+                set(herramientas), set(self.OPERACIONES) | {"xedit_status", "xedit_job"}
+            )
             self.assertNotIn("timeout", herramientas["xedit_status"])
             for nombre, (metodo, argumentos) in self.OPERACIONES.items():
                 with self.subTest(nombre=nombre):

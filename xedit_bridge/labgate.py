@@ -8,7 +8,10 @@ from pathlib import Path
 
 from .fsx import IntegrityChanged, physical, sha, signature, write
 from .fsx import read as read
+from .fsx import replace as replace
 
+#: Carpeta de textos localizados dentro de Data.
+STRINGS = "Strings"
 ENGINE_SHA = "ccb7ca9e6d826868b186b0b9a0fc012affb3fdc9688250583353e6d84e6a2545"
 
 
@@ -61,6 +64,24 @@ def capture(path: Path) -> dict:
     return {"identity_size_mtime_links": before, "sha256": digest}
 
 
+def inputs(profile) -> dict[str, dict]:
+    """Todos los archivos declarados, con su ruta relativa a Data: plugins y textos."""
+    texts = getattr(profile, "strings", None) or {}
+    return {**profile.entries, **{f"{STRINGS}/{name}": entry for name, entry in texts.items()}}
+
+
+def _listing(profile) -> set[str]:
+    """Contenido real de Data. Una carpeta Strings no declarada cuenta como archivo ajeno."""
+    data = profile.data_path
+    physical(data)
+    found = {item.name for item in data.iterdir()}
+    if getattr(profile, "strings", None) and STRINGS in found and (data / STRINGS).is_dir():
+        physical(data / STRINGS)
+        found.remove(STRINGS)
+        found |= {f"{STRINGS}/{item.name}" for item in (data / STRINGS).iterdir()}
+    return found
+
+
 def check_admitted(cfg, profile):
     data = profile.data_path
     physical(data)
@@ -71,11 +92,11 @@ def check_admitted(cfg, profile):
         or data.name != "Data"
     ):
         raise IntegrityChanged("Unexpected audit directory")
-    if set(profile.plugins) != set(profile.entries) or {p.name for p in data.iterdir()} != set(
-        profile.plugins
-    ):
+    declared = inputs(profile)
+    if set(profile.plugins) != set(profile.entries) or _listing(profile) != set(declared):
         raise IntegrityChanged("Admitted files differ from the manifest")
-    for path in data.iterdir():
+    for name, entry in declared.items():
+        path = data / name
         physical(path)
         info = path.stat()
         if (
@@ -84,7 +105,7 @@ def check_admitted(cfg, profile):
             or not (info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY)
         ):
             raise IntegrityChanged(f"Expected an independent read-only copy: {path.name}")
-        if capture(path) != profile.entries[path.name]:
+        if capture(path) != entry:
             raise IntegrityChanged(f"Input changed since admission: {path.name}")
 
 
@@ -99,18 +120,18 @@ class Transaction:
     def __enter__(self):
         check_product(self.cfg)
         check_admitted(self.cfg, self.profile)
-        write(self.directory / "before.json", self.profile.entries)
+        write(self.directory / "before.json", inputs(self.profile))
         return self
 
     def poll(self):
-        for name, entry in self.profile.entries.items():
+        for name, entry in inputs(self.profile).items():
             if signature(self.profile.data_path / name) != entry["identity_size_mtime_links"]:
                 raise IntegrityChanged(f"Input changed during audit: {name}")
 
     def __exit__(self, kind, value, tb):
         check_admitted(self.cfg, self.profile)
         check_product(self.cfg)
-        write(self.directory / "after.json", self.profile.entries)
+        write(self.directory / "after.json", inputs(self.profile))
 
 
 def transaction(cfg, profile, directory):
@@ -137,7 +158,7 @@ class PatchTransaction:
     def __enter__(self) -> "PatchTransaction":
         check_product(self.cfg)
         self._verify()
-        write(self.directory / "before.json", self.profile.entries)
+        write(self.directory / "before.json", inputs(self.profile))
         return self
 
     def _verify(self) -> None:
@@ -145,8 +166,9 @@ class PatchTransaction:
         physical(data)
         if not data.is_dir() or data.name != "Data":
             raise IntegrityChanged(f"Staging is not a Data folder: {data}")
-        listed = {item.name for item in data.iterdir()}
-        expected = set(self.profile.entries)
+        declared = inputs(self.profile)
+        listed = _listing(self.profile)
+        expected = set(declared)
         missing = expected - listed
         extras = {item for item in listed - expected if item.lower() not in self.allowed_new}
         if missing or extras:
@@ -154,7 +176,7 @@ class PatchTransaction:
                 f"Staging differs from its manifest: missing={sorted(missing)} "
                 f"unexpected={sorted(extras)}"
             )
-        for name, entry in self.profile.entries.items():
+        for name, entry in declared.items():
             path = data / name
             physical(path)
             info = path.stat()
@@ -170,14 +192,14 @@ class PatchTransaction:
 
     def poll(self) -> None:
         """Cheap signature check on every engine step (Transaction.poll)."""
-        for name, entry in self.profile.entries.items():
+        for name, entry in inputs(self.profile).items():
             if signature(self.profile.data_path / name) != entry["identity_size_mtime_links"]:
                 raise IntegrityChanged(f"Input changed during audit: {name}")
 
     def __exit__(self, _type, _value, _traceback) -> None:
         check_product(self.cfg)
         self._verify()
-        write(self.directory / "after.json", self.profile.entries)
+        write(self.directory / "after.json", inputs(self.profile))
 
 
 def patch_transaction(cfg, profile, directory, allowed_new: Iterable[str] = ()) -> PatchTransaction:

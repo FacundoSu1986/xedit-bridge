@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import re
+import time
 
 from . import config as cfgmod
-from . import pascal
+from . import fsx, pascal
 from . import proposal as proposal_mod
 from .runner import Bridge, RunResult
 
@@ -17,6 +18,7 @@ SIGNATURE_RE = re.compile(r"^[A-Za-z0-9_]{4}$")
 PLUGIN_NAME_RE = re.compile(r'^[^\\/:*?"<>|\x00-\x1f]{1,255}$')
 
 LIMIT_RANGE = (1, 1000)
+OFFSET_RANGE = (0, 1_000_000)
 NODES_RANGE = (1, 2000)
 ERRORS_RANGE = (1, 500)
 MAX_IDENT = 512
@@ -82,17 +84,27 @@ def parse_ident(ident: str, plugin: str | None = None) -> tuple[str | None, str,
     return plugin, "edid", ident
 
 
-def _target_for(prof, requested: str | None) -> str:
-    """Resolve which file the Pascal body must open for this operation.
+def _in_order(prof, requested: str | None) -> str | None:
+    """Nombre del plugin tal como está en la copia, o error si no forma parte de ella."""
+    if requested is None:
+        return None
+    for name in prof.load_order or prof.plugins:
+        if name.lower() == requested.lower():
+            return name
+    raise ValueError(f"plugin not in this load order: {requested}")
 
-    A snapshot profile's ``target`` is just the last plugin of the load order
-    (good enough for ``check``), but ``conflict``/``conflicts`` must honour the
-    explicit ``--plugin`` / ``plugin:localid`` pin when one was given.
-    """
-    target = requested or prof.target
-    if prof.load_order and target.lower() not in {n.lower() for n in prof.load_order}:
-        raise ValueError(f"plugin not in this profile's load order: {target}")
-    return target
+
+def _signature(value: str) -> str:
+    if not isinstance(value, str) or not SIGNATURE_RE.match(value):
+        raise ValueError("signature must be 4 letters/digits, e.g. WEAP")
+    return value.upper()
+
+
+#: Claves propias del informe: un campo con ese nombre las pisaría.
+RESERVED_FIELDS = frozenset(
+    "absent count deleted edid file formid identical_to_master is_master is_winner level "
+    "load_order master_file override_count sig winner_file".split()
+)
 
 
 def _validate_fields(fields: list[tuple[str, str]] | None) -> list[tuple[str, str]]:
@@ -100,8 +112,21 @@ def _validate_fields(fields: list[tuple[str, str]] | None) -> list[tuple[str, st
     if len(fields) > MAX_FIELDS:
         raise ValueError(f"at most {MAX_FIELDS} fields per query")
     for _key, path in fields:
-        _text("field", path, MAX_PATH)
+        text = _text("field", path, MAX_PATH)
+        if not text.strip():
+            raise ValueError("field path must not be empty")
+        if "|" in text:
+            raise ValueError(f"field path cannot contain '|': {text!r}")
+        if text.strip().lower() in RESERVED_FIELDS:
+            raise ValueError(f"{text!r} is part of every answer; it is not a field path")
     return fields
+
+
+def _path(value: str | None) -> str:
+    text = _text("path", value, MAX_PATH).strip().strip("\\")
+    if any(set(part) == {"."} for part in text.split("\\")):
+        raise ValueError("path must be relative to the record, without '.' or '..'")
+    return text
 
 
 def diff_versions(versions: list[dict], fields: list[str]) -> list[dict]:
@@ -110,28 +135,46 @@ def diff_versions(versions: list[dict], fields: list[str]) -> list[dict]:
     ``versions`` is the Pascal ``versions`` array (master first, winner last).
     For each requested field path, values are compared across versions:
     ``identical`` when every version agrees, ``modified`` when at least two
-    differ, ``missing`` when the winner has no value but a loser does.
+    differ, ``missing`` when the winner lost a value that another version has,
+    and ``not_found`` when no version has that path (usually a misspelled path:
+    the engine returns the same empty text for both cases).
     """
     diff: list[dict] = []
     winner = next((v for v in versions if v.get("is_winner")), versions[-1] if versions else {})
+
+    def absent(version: dict, path: str) -> bool:
+        return path in (version.get("absent") or [])
+
     for path in fields:
         values = [str(v.get(path, "")) for v in versions]
-        distinct = sorted(set(values))
-        if len(distinct) <= 1:
+        gone = [absent(v, path) for v in versions]
+        if versions and all(gone):
+            status = "not_found"
+        elif len(set(values)) <= 1 and len(set(gone)) <= 1:
             status = "identical"
         elif winner.get(path, "") == "" and any(v != "" for v in values):
             status = "missing"
         else:
             status = "modified"
+        rows = []
+        for version, is_absent in zip(versions, gone, strict=True):
+            row = {"file": version.get("file", ""), "value": version.get(path, "")}
+            if is_absent:
+                row["absent"] = True
+            rows.append(row)
         diff.append(
             {
                 "path": path,
                 "status": status,
                 "winner_value": winner.get(path, ""),
-                "values": [{"file": v.get("file", ""), "value": v.get(path, "")} for v in versions],
+                "values": rows,
             }
         )
     return diff
+
+
+def _captured(prof) -> int:
+    return (prof.data_path.parent / "manifest.json").stat().st_mtime_ns
 
 
 class Ops:
@@ -140,30 +183,48 @@ class Ops:
         self.bridge = Bridge(cfg)
 
     def _profile(self, name=None, plugin=None, snapshot_id: str | None = None):
+        """Elegir la copia sobre la que se trabaja.
+
+        Un pedido explícito (``snapshot_id`` o ``profile``) se cumple o falla: nunca se
+        reemplaza por otra copia. Sin pedido se usa el último snapshot, que tiene el orden
+        de carga completo; si no hay, la última admisión. Cuando el plugin pedido está en
+        las dos con distinto contenido, gana la copia más reciente.
+        """
         from . import admission
 
         if snapshot_id is not None:
             return admission.snapshot_for(self.cfg, snapshot_id)
         if name not in (None, "admitted"):
-            # A snapshot id (16 hex) also selects a profile, so conflict
-            # tools work unchanged against a full load-order snapshot.
             if re.fullmatch(r"[0-9a-f]{16}", str(name)):
-                try:
-                    return admission.snapshot_for(self.cfg, str(name))
-                except ValueError:
-                    pass
+                return admission.snapshot_for(self.cfg, str(name))
             if plugin and name.lower() != plugin.lower():
                 raise ValueError("Profile must name the requested admission")
-            plugin = name
+            return admission.profile_for(self.cfg, name)
         try:
-            return admission.profile_for(self.cfg, plugin)
+            snapshot = admission.snapshot_for(self.cfg)
         except ValueError:
-            # Fall back to the last snapshot when no admission matches, so
-            # the inspector works on a snapshot-only installation.
-            try:
-                return admission.snapshot_for(self.cfg)
-            except ValueError:
-                raise
+            return admission.profile_for(self.cfg, plugin)
+        if plugin is None:
+            return snapshot
+        listed = {n.lower(): n for n in snapshot.load_order or []}.get(plugin.lower())
+        try:
+            admitted = admission.profile_for(self.cfg, plugin)
+        except ValueError:
+            admitted = None
+        if admitted is None:
+            return snapshot  # El plugin se valida después contra este orden.
+        if listed is None:
+            return admitted
+        same = snapshot.entries[listed]["sha256"] == admitted.entries[admitted.target]["sha256"]
+        return snapshot if same or _captured(snapshot) >= _captured(admitted) else admitted
+
+    def _run(self, body: str, prof, timeout: int | None, **options) -> RunResult:
+        """Ejecutar una consulta y anotar de qué copia salió la respuesta."""
+        result = self.bridge.run(body, prof, timeout, **options)
+        if result.ok:
+            result.data["snapshot_id"] = prof.snapshot_id
+            result.data["copy"] = prof.data_path.parent.name
+        return result
 
     def selftest(self, profile: str | None = None, timeout: int | None = None) -> RunResult:
         return self.bridge.run(pascal.body_selftest(), self._profile(profile), timeout)
@@ -180,23 +241,46 @@ class Ops:
         fields: list[tuple[str, str]] | None = None,
         profile: str | None = None,
         timeout: int | None = None,
+        name_contains: str | None = None,
+        offset: int = 0,
     ) -> RunResult:
+        """Records of one type. Without a plugin, the winning ones of the whole load order."""
         try:
-            prof = self._profile(profile, plugin)
-            if not isinstance(signature, str) or not SIGNATURE_RE.match(signature):
-                raise ValueError("signature must be 4 letters/digits, e.g. WEAP")
+            sig = _signature(signature)
             limit = _bounded("limit", limit, LIMIT_RANGE)
+            offset = _bounded("offset", offset, OFFSET_RANGE)
             edid_contains = _text("edid_contains", edid_contains, MAX_IDENT)
-            fields = list(fields or [])
-            if len(fields) > MAX_FIELDS:
-                raise ValueError(f"at most {MAX_FIELDS} fields per query")
-            for _key, path in fields:
-                _text("field", path, MAX_PATH)
-            target = prof.target
+            name_contains = _text("name_contains", name_contains, MAX_IDENT)
+            fields = _validate_fields(fields)
+            plugin = _plugin_name(plugin)
+            prof = self._profile(profile, plugin)
+            target = _in_order(prof, plugin)
+            if target is None and prof.snapshot_id is None:
+                target = prof.target  # Una admisión existe para auditar su objetivo.
         except ValueError as exc:
             return RunResult(ok=False, error=str(exc))
-        body = pascal.body_query(signature.upper(), target, edid_contains, limit, fields)
-        return self.bridge.run(body, prof, timeout)
+        body = pascal.body_query(sig, target, edid_contains, limit, fields, name_contains, offset)
+        return self._paged(self._run(body, prof, timeout), offset)
+
+    @staticmethod
+    def _paged(result: RunResult, offset: int) -> RunResult:
+        if result.ok and result.data.get("truncated"):
+            result.data["next_offset"] = offset + int(result.data.get("count") or 0)
+        return result
+
+    def contents(
+        self, plugin: str, profile: str | None = None, timeout: int | None = None
+    ) -> RunResult:
+        """Header, masters and record types of one plugin."""
+        try:
+            name = _plugin_name(plugin)
+            if name is None:
+                raise ValueError("plugin is required")
+            prof = self._profile(profile, name)
+            target = _in_order(prof, name)
+        except ValueError as exc:
+            return RunResult(ok=False, error=str(exc))
+        return self._run(pascal.body_contents(target or name), prof, timeout)
 
     def record(
         self,
@@ -206,17 +290,78 @@ class Ops:
         profile: str | None = None,
         timeout: int | None = None,
     ) -> RunResult:
+        """Full element tree of one record: the plugin's version or the winning one."""
         try:
             max_nodes = _bounded("max_nodes", max_nodes, NODES_RANGE)
-            pinned, kind, value = parse_ident(ident, _plugin_name(plugin))
-            prof = self._profile(profile, pinned)
-            # Mismo criterio que conflict/conflicts: el pin plugin:localid
-            # gana sobre el target por defecto del perfil snapshot.
-            target = _target_for(prof, pinned)
+            prof, target, kind, value = self._locate(ident, plugin, profile)
         except ValueError as exc:
             return RunResult(ok=False, error=str(exc))
-        body = pascal.body_record(value or ident, kind or "edid", target, max_nodes)
-        return self.bridge.run(body, prof, timeout)
+        return self._run(pascal.body_record(value, kind, target, max_nodes), prof, timeout)
+
+    def _locate(self, ident, plugin, profile, snapshot_id=None):
+        """(copia, plugin pedido o None, tipo, valor) para buscar un registro."""
+        pinned, kind, value = parse_ident(ident, _plugin_name(plugin))
+        prof = self._profile(profile, pinned, snapshot_id=snapshot_id)
+        if kind == "formid" and pinned is None and not HEX8_RE.match(value):
+            raise ValueError(f"local FormID {value} needs its plugin, e.g. Skyrim.esm:{value}")
+        return prof, _in_order(prof, pinned), kind, value
+
+    def element(
+        self,
+        ident: str,
+        path: str | None = None,
+        plugin: str | None = None,
+        max_children: int = 200,
+        profile: str | None = None,
+        timeout: int | None = None,
+    ) -> RunResult:
+        """One element of a record: value, accepted options, flags, link and children."""
+        try:
+            max_children = _bounded("max_children", max_children, LIMIT_RANGE)
+            path = _path(path)
+            prof, target, kind, value = self._locate(ident, plugin, profile)
+        except ValueError as exc:
+            return RunResult(ok=False, error=str(exc))
+        body = pascal.body_element(value, kind, target, path, max_children)
+        return self._run(body, prof, timeout)
+
+    def references(
+        self,
+        ident: str,
+        plugin: str | None = None,
+        limit: int = 100,
+        profile: str | None = None,
+        timeout: int | None = None,
+    ) -> RunResult:
+        """Records that use this one."""
+        try:
+            limit = _bounded("limit", limit, LIMIT_RANGE)
+            prof, target, kind, value = self._locate(ident, plugin, profile)
+        except ValueError as exc:
+            return RunResult(ok=False, error=str(exc))
+        # Calcular las referencias de Skyrim.esm tarda minutos. SSEEdit guarda el resultado
+        # con el CRC de cada plugin en el nombre, así que compartirlo entre sesiones es seguro.
+        # El motor antepone la ruta tal cual al nombre del archivo: 'r' es un prefijo.
+        folder = self.cfg.work_dir / "refcache"
+        self._tidy_cache(folder, 30 * 86400)
+        body = pascal.body_references(value, kind, target, limit)
+        result = self._run(body, prof, timeout, cache=folder / "r")
+        if not result.ok:
+            # Una sesión interrumpida puede dejar un archivo a medias.
+            self._tidy_cache(folder, 0)
+        return result
+
+    @staticmethod
+    def _tidy_cache(folder, older_than: float) -> None:
+        fsx.physical(folder)
+        folder.mkdir(parents=True, exist_ok=True)
+        limit = time.time() - older_than
+        for item in folder.glob("*.refcache"):
+            try:
+                if item.stat().st_mtime <= limit:
+                    item.unlink()
+            except OSError:
+                pass
 
     def check(
         self,
@@ -230,8 +375,14 @@ class Ops:
 
         try:
             max_errors = _bounded("max_errors", max_errors, ERRORS_RANGE)
+            plugin = _plugin_name(plugin)
             prof = self._profile(profile, plugin)
-            return native.check(self.bridge, prof, prof.target, max_errors, timeout)
+            target = _in_order(prof, plugin)
+            if target is None:
+                if prof.snapshot_id is not None:
+                    raise ValueError("Indicá qué plugin del orden de carga querés revisar")
+                target = prof.target
+            return native.check(self.bridge, prof, target, max_errors, timeout)
         except (ValueError, OSError, RuntimeError, KeyError) as exc:
             return RunResult(
                 ok=False, error=str(exc), data={"clean": False, "check_complete": False}
@@ -252,20 +403,16 @@ class Ops:
         """Override chain + winner + per-field diff for one record."""
         try:
             max_nodes = _bounded("max_nodes", max_nodes, NODES_RANGE)
-            pinned, kind, value = parse_ident(ident, _plugin_name(plugin))
             fields = _validate_fields(fields)
-            prof = self._profile(profile, pinned, snapshot_id=snapshot_id)
-            target = _target_for(prof, pinned)
+            prof, target, kind, value = self._locate(ident, plugin, profile, snapshot_id)
         except ValueError as exc:
             return RunResult(ok=False, error=str(exc))
-        body = pascal.body_conflict(value or ident, kind or "edid", target, fields, max_nodes)
-        result = self.bridge.run(body, prof, timeout)
+        body = pascal.body_conflict(value, kind, target, fields, max_nodes)
+        result = self._run(body, prof, timeout)
         if result.ok and isinstance(result.data.get("versions"), list):
             paths = [path for _key, path in fields]
             result.data["diff"] = diff_versions(result.data["versions"], paths)
             result.data["fields"] = paths
-            result.data["snapshot_id"] = prof.snapshot_id
-            result.data["load_order"] = prof.load_order
         return result
 
     def conflicts(
@@ -277,23 +424,24 @@ class Ops:
         profile: str | None = None,
         snapshot_id: str | None = None,
         timeout: int | None = None,
+        real_only: bool = False,
+        offset: int = 0,
     ) -> RunResult:
-        """All records of ``signature`` with at least one override."""
+        """Records of ``signature`` with at least one override, in a plugin or everywhere."""
         try:
-            if not isinstance(signature, str) or not SIGNATURE_RE.match(signature):
-                raise ValueError("signature must be 4 letters/digits, e.g. WEAP")
+            sig = _signature(signature)
             limit = _bounded("limit", limit, LIMIT_RANGE)
+            offset = _bounded("offset", offset, OFFSET_RANGE)
             fields = _validate_fields(fields)
+            if not isinstance(real_only, bool):
+                raise ValueError("real_only must be true or false")
+            plugin = _plugin_name(plugin)
             prof = self._profile(profile, plugin, snapshot_id=snapshot_id)
-            target = _target_for(prof, _plugin_name(plugin))
+            target = _in_order(prof, plugin)
         except ValueError as exc:
             return RunResult(ok=False, error=str(exc))
-        body = pascal.body_conflicts_scan(signature.upper(), target, limit, fields)
-        result = self.bridge.run(body, prof, timeout)
-        if result.ok:
-            result.data["snapshot_id"] = prof.snapshot_id
-            result.data["load_order"] = prof.load_order
-        return result
+        body = pascal.body_conflicts_scan(sig, target, limit, fields, real_only, offset)
+        return self._paged(self._run(body, prof, timeout), offset)
 
     def snapshot(
         self,
@@ -308,7 +456,7 @@ class Ops:
             prof = self._profile(profile, snapshot_id=snapshot_id)
         except ValueError as exc:
             return RunResult(ok=False, error=str(exc))
-        result = self.bridge.run(pascal.body_load_order(), prof, timeout)
+        result = self._run(pascal.body_load_order(), prof, timeout)
         if result.ok:
             info = None
             if prof.snapshot_id:
@@ -331,7 +479,18 @@ class Ops:
                     "data": str(prof.data_path),
                 }
             result.data["snapshot"] = info
-            result.data["snapshot_id"] = prof.snapshot_id
+            loaded = [
+                str(item.get("name", "")).lower() for item in result.data.get("load_order") or []
+            ]
+            wanted = [name.lower() for name in prof.plugins]
+            # El motor agrega su módulo interno (SkyrimSE.exe), que no es un plugin.
+            matches = [name for name in loaded if not name.endswith(".exe")] == wanted
+            result.data["order_matches"] = matches
+            if not matches:
+                result.data.setdefault("warnings", []).append(
+                    "El motor cargó los plugins en otro orden que el capturado: los ganadores "
+                    "de estas consultas pueden no ser los del juego."
+                )
         return result
 
     def load_order(
@@ -342,6 +501,44 @@ class Ops:
     ) -> RunResult:
         """Alias of :meth:`snapshot` focused on the effective order."""
         return self.snapshot(profile, snapshot_id=snapshot_id, timeout=timeout)
+
+    # -- Creación de parches (requiere 'bridge.py enable-ai') ----------------
+
+    def patch(
+        self,
+        plan: dict,
+        preview: bool = False,
+        replace: bool = False,
+        timeout: int | None = None,
+        output=None,
+        progress=None,
+    ) -> RunResult:
+        """Create a new plugin from a plan, verified before it is published."""
+        from . import authoring
+
+        if not isinstance(preview, bool) or not isinstance(replace, bool):
+            return RunResult(ok=False, error="preview and replace must be true or false")
+        report = authoring.build(
+            self.cfg,
+            plan,
+            preview=preview,
+            replace=replace,
+            timeout=timeout,
+            output=output,
+            progress=progress,
+        )
+        return RunResult(ok=bool(report["ok"]), data=report)
+
+    def refresh_snapshot(self, keep: int = 2) -> RunResult:
+        """Repeat the last capture so new queries see the current mods."""
+        from . import admission, maintenance
+
+        try:
+            data = admission.recapture(self.cfg)
+            data["removed_snapshots"] = maintenance.prune_snapshots(self.cfg, keep)
+        except (ValueError, OSError, RuntimeError) as exc:
+            return RunResult(ok=False, error=str(exc))
+        return RunResult(ok=True, data=data)
 
     # -- Fase 3: propuestas de decisiones (metadata local, sin escritura) ---
 
@@ -385,6 +582,12 @@ class Ops:
         if not conflict.ok:
             return conflict
         try:
+            # La propuesta queda atada al orden con el que se decidió.
+            conflict.data["load_order"] = conflict.data.get("load_order") or (
+                self._profile(snapshot_id=conflict.data["snapshot_id"]).load_order
+                if conflict.data.get("snapshot_id")
+                else None
+            )
             built = proposal_mod.build(ident, conflict.data, choices)
             if persist:
                 built["proposal_path"] = str(proposal_mod.save(self.cfg, built))

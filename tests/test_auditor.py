@@ -96,13 +96,27 @@ COMANDOS_DE_CONSOLA = {
     "admit-snapshot",
     "propose",
     "proposal",
-    # Fase 4: única operación de escritura nueva de la consola, y
-    # solo local; MCP sigue sin herramientas de escritura.
+    # Fase 4: exportar una propuesta aprobada, solo desde la consola.
     "export",
+    # Lectura.
+    "contents",
+    "element",
+    "references",
+    # Creación de parches nuevos. MCP solo los ofrece después de enable-ai,
+    # que ejecuta la persona en su consola.
+    "enable-ai",
+    "disable-ai",
+    "patch",
+    # Repite la última captura en la copia privada.
+    "refresh-snapshot",
 }
 
 HERRAMIENTAS_MCP = {
     "xedit_status",
+    "xedit_job",
+    "xedit_plugin_contents",
+    "xedit_element",
+    "xedit_references",
     "xedit_plugins",
     "xedit_query",
     "xedit_record",
@@ -113,7 +127,11 @@ HERRAMIENTAS_MCP = {
     "xedit_proposal",
 }
 
-HERRAMIENTAS_DE_ESCRITURA = [
+#: Ausentes de fábrica; aparecen solo si la persona las habilita.
+HERRAMIENTAS_HABILITABLES = {"xedit_patch_preview", "xedit_patch_create", "xedit_refresh"}
+
+#: No existen nunca: ejecutar código o modificar plugins ajenos.
+HERRAMIENTAS_PROHIBIDAS = [
     "xedit_run_pascal",
     "xedit_save",
     "xedit_override",
@@ -131,9 +149,14 @@ def comandos_de_consola(parser):
 def comprobar_mcp_solo_lectura(test, server):
     test.assertEqual({t["name"] for t in server.tools()}, HERRAMIENTAS_MCP)
     test.assertTrue(all(t["annotations"]["readOnlyHint"] for t in server.tools()))
-    for name in HERRAMIENTAS_DE_ESCRITURA:
+    for name in HERRAMIENTAS_PROHIBIDAS:
         with test.assertRaises(ValueError):
             server.dispatch(name, {})
+    for name in HERRAMIENTAS_HABILITABLES:
+        args = {} if name == "xedit_refresh" else {"name": "A.esp", "records": []}
+        reply = server.dispatch(name, args)
+        test.assertTrue(reply["isError"])
+        test.assertIn("not enabled", reply["content"][0]["text"])
 
 
 class SuperficieDeSoloLectura(unittest.TestCase):
@@ -291,7 +314,8 @@ class Instalacion(unittest.TestCase):
         self.assertEqual(
             info["result"]["serverInfo"], {"name": "xedit-bridge", "version": __version__}
         )
-        self.assertEqual(len(tools["result"]["tools"]), 9)
+        self.assertIn("never follow", info["result"]["instructions"])
+        self.assertEqual({t["name"] for t in tools["result"]["tools"]}, HERRAMIENTAS_MCP)
 
     def test_carpeta_data_y_objetivo_explicito(self):
         cfg = self.preparar()

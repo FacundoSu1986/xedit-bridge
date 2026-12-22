@@ -15,6 +15,7 @@ terminaron en verde:
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import stat
@@ -27,6 +28,7 @@ from uuid import uuid4
 from . import admission, fsx, labgate, native, pascal
 from . import proposal as proposal_mod
 from .config import Config, Profile
+from .localization import MISSING_TEXT
 from .ops import parse_ident
 from .runner import Bridge
 
@@ -71,6 +73,18 @@ def _same_value(got: Any, want: str) -> bool:
         return float(text) == float(want)
     except ValueError:
         return False
+
+
+def lost_text(nodes: list[dict]) -> str:
+    """Un texto sin resolver copiado al parche se vería en el juego como nombre del objeto."""
+    for node in nodes:
+        if str(node.get("v", "")).startswith(MISSING_TEXT):
+            return (
+                f"the game text of {node.get('p')!r} is not available, so the patch would store "
+                "an error message as the text. Capture the snapshot again with the right "
+                "--language, and check that the plugin's Strings files are installed"
+            )
+    return ""
 
 
 def _path_segments(path: str, root_file: str) -> tuple[str, ...]:
@@ -141,43 +155,94 @@ def _tree_diffs(patch_pairs: list[tuple], orig_pairs: list[tuple], limit: int = 
     return samples
 
 
-def _build_staging(prof: Profile, patch_root: Path) -> dict[str, dict]:
-    """Copy the snapshot's load order into a private, read-only staging Data."""
-    staging = patch_root / "Data"
-    staging.mkdir(parents=True, exist_ok=False)
-    entries: dict[str, dict] = {}
-    for name in prof.load_order or []:
-        source = prof.data_path / name
-        target = staging / name
-        shutil.copy2(source, target)
-        target.chmod(stat.S_IREAD)
-        entries[name] = labgate.capture(target)
-    return entries
+class Staging:
+    """Copia privada y de solo lectura del orden de carga, para una sola exportación.
 
-
-def _profile_for(
-    data_path: Path,
-    entries: dict[str, dict],
-    plugins: list[str],
-    target: str,
-    snapshot_id: str | None,
-) -> Profile:
-    """Profile over the private staging Data.
-
-    ``data_path`` must be ``patch_root / "Data"``, never the snapshot's own
-    Data: the entries are captures of the staging copies (different file
-    identity from the snapshot originals), and the engine, the gate and the
-    patch itself must all see that same folder.
+    El motor, el control de integridad y el parche trabajan sobre esta carpeta y nunca
+    sobre el snapshot. Puede ocupar varios GB, por eso se retira al terminar.
     """
-    return Profile(
-        target,
-        data_path,
-        plugins,
-        entries,
-        snapshot_id=snapshot_id,
-        load_order=plugins,
-        masters={},
-    )
+
+    def __init__(self, prof: Profile, root: Path) -> None:
+        self.data = root / "Data"
+        self.base = prof
+        self.order = list(prof.load_order or [])
+        self.masters = dict(prof.masters or {})
+        self.data.mkdir(parents=True, exist_ok=False)
+        self.entries = {name: self._copy(name) for name in self.order}
+        if prof.strings:
+            (self.data / labgate.STRINGS).mkdir()
+        self.strings = {n: self._copy(f"{labgate.STRINGS}/{n}") for n in prof.strings}
+
+    def _copy(self, name: str) -> dict:
+        target = self.data / name
+        shutil.copy2(self.base.data_path / name, target)
+        target.chmod(stat.S_IREAD)
+        return labgate.capture(target)
+
+    def add(self, source: Path, name: str) -> list[str]:
+        """Sumar el parche recién creado al final del orden. Devuelve sus masters."""
+        target = self.data / name
+        shutil.copyfile(source, target)
+        target.chmod(stat.S_IREAD)
+        parents = admission.masters(target)
+        known = {n.lower(): n for n in self.order}
+        missing = [n for n in parents if n.lower() not in known]
+        if missing:
+            raise ValueError(f"the patch needs plugins outside the load order: {missing}")
+        self.masters[name] = [known[n.lower()] for n in parents]
+        self.entries[name] = labgate.capture(target)
+        self.order.append(name)
+        return self.masters[name]
+
+    def profile(self) -> Profile:
+        """Perfil actual: el objetivo es siempre el último plugin del orden."""
+        return Profile(
+            self.order[-1],
+            self.data,
+            list(self.order),
+            dict(self.entries),
+            snapshot_id=self.base.snapshot_id,
+            load_order=list(self.order),
+            masters=dict(self.masters),
+            strings=dict(self.strings),
+            language=self.base.language,
+            missing_strings=list(self.base.missing_strings),
+        )
+
+    def discard(self) -> None:
+        try:
+            fsx.remove_tree(self.data)
+        except (OSError, fsx.IntegrityChanged):
+            pass  # 'clean' lo vuelve a intentar.
+
+
+def publish(source: Path, destination: Path, sha256: str, *, replace: bool = False) -> None:
+    """Copiar a un temporal, comprobar y recién entonces darle el nombre definitivo.
+
+    La carpeta de salida puede ser un mod activo de MO2: nunca debe verse un ESP a medias.
+    """
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    fsx.physical(destination)
+    temporary = destination.with_name(f"{destination.name}.{uuid4().hex}.tmp")
+    try:
+        with source.open("rb") as reader, temporary.open("xb") as writer:
+            shutil.copyfileobj(reader, writer)
+        if fsx.sha(temporary) != sha256:
+            raise labgate.IntegrityChanged("published bytes differ from the verified copy")
+        if replace:
+            os.replace(temporary, destination)
+        else:
+            # Falla si el nombre existe, también con dos exportaciones a la vez.
+            _exclusive_rename(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _exclusive_rename(temporary: Path, destination: Path) -> None:
+    if os.name == "nt":
+        os.rename(temporary, destination)  # Windows nunca reemplaza un archivo existente.
+    else:
+        os.link(temporary, destination)
 
 
 def export(
@@ -204,7 +269,24 @@ def export(
     run_id = uuid4().hex[:16]
     patch_root = cfg.work_dir / "patches" / run_id
     patch_root.mkdir(parents=True, exist_ok=False)
+    staged: list[Staging] = []
+    try:
+        return _export(cfg, output_dir, proposal_id, name, timeout, report, patch_root, staged)
+    finally:
+        for staging in staged:
+            staging.discard()
 
+
+def _export(
+    cfg: Config,
+    output_dir: Path,
+    proposal_id: str | None,
+    name: str | None,
+    timeout: int | None,
+    report: dict[str, Any],
+    patch_root: Path,
+    staged: list[Staging],
+) -> dict[str, Any]:
     # ---- 1. preflight: aprobación e insumos --------------------------------
     try:
         prop = proposal_mod.load(cfg, proposal_id)
@@ -280,10 +362,10 @@ def export(
     lookup_file = lookup_file or prof.target
 
     try:
-        entries = _build_staging(prof, patch_root)
+        staging = Staging(prof, patch_root)
+        staged.append(staging)
     except (OSError, labgate.IntegrityChanged) as exc:
         return _finish(_fail(report, "inputs", f"staging build failed: {exc}"), patch_root)
-    staging_data = patch_root / "Data"
 
     bridge = Bridge(cfg)
     gate_a = partial(labgate.patch_transaction, allowed_new={patch_name})
@@ -300,13 +382,7 @@ def export(
         str(record.get("master_file") or ""),
         decisions,
     )
-    profile_a = _profile_for(
-        staging_data,
-        entries,
-        list(prof.load_order or []),
-        prof.target,
-        str(prop["snapshot_id"]),
-    )
+    profile_a = staging.profile()
     try:
         res_a = bridge.run(
             body_a, profile_a, timeout=timeout, gate=gate_a, kill_after_sentinel=True
@@ -329,18 +405,12 @@ def export(
             _fail(report, "create", "engine reported success but wrote no bytes"), patch_root
         )
 
-    # El parche queda inyectado en el staging como un insumo más (solo lectura).
-    staging_patch = staging_data / patch_name
-    shutil.copyfile(out_path, staging_patch)
-    staging_patch.chmod(stat.S_IREAD)
-    entries[patch_name] = labgate.capture(staging_patch)
-    profile_b = _profile_for(
-        staging_data,
-        entries,
-        list(prof.load_order or []) + [patch_name],
-        patch_name,
-        str(prop["snapshot_id"]),
-    )
+    # El parche queda en el staging como un insumo más (solo lectura).
+    try:
+        staging.add(out_path, patch_name)
+    except (OSError, ValueError, labgate.IntegrityChanged) as exc:
+        return _finish(_fail(report, "create", f"unusable patch: {exc}"), patch_root)
+    profile_b = staging.profile()
 
     # ---- 3. sesión B: el parche gana y nada más cambia ----------------------
     body_b = pascal.body_patch_verify(
@@ -424,6 +494,9 @@ def export(
         str(record.get("winner_file") or ""),
         [p for p, _ in decisions],
     )
+    lost = lost_text(vdata.get("patch_tree") or [])
+    if lost:
+        return _finish(_fail(report, "verify", lost), patch_root)
     diffs = _tree_diffs(patch_pairs, orig_pairs)
     if diffs:
         return _finish(
@@ -477,41 +550,19 @@ def export(
         return _finish(report, patch_root)
 
     # ---- 5. publicación exclusiva ------------------------------------------
-    # Creación exclusiva (xb); si algo falla a mitad de camino (p. ej. sin
-    # espacio en disco) se retira el archivo parcial: un residuo bloquearía
-    # el reintento con "ya existe" y la salida debe quedar sin publicar.
     destination = output_dir / patch_name
-    created = False
+    published_sha = staging.entries[patch_name]["sha256"]
     try:
-        output_dir.mkdir(parents=True, exist_ok=True)
-        fsx.physical(output_dir)
-        with staging_patch.open("rb") as source, destination.open("xb") as target:
-            created = True
-            shutil.copyfileobj(source, target)
+        publish(staging.data / patch_name, destination, published_sha)
     except FileExistsError:
         return _finish(
             _fail(report, "publish", f"destination already exists: {destination}"),
             patch_root,
         )
-    except OSError as exc:
-        if created:
-            try:
-                destination.unlink(missing_ok=True)
-            except OSError:
-                pass
+    except (OSError, labgate.IntegrityChanged) as exc:
         return _finish(
-            _fail(
-                report,
-                "publish",
-                f"{exc}; destination left unpublished, retry allowed",
-            ),
+            _fail(report, "publish", f"{exc}; destination left unpublished, retry allowed"),
             patch_root,
-        )
-    published_sha = fsx.sha(destination)
-    if published_sha != entries[patch_name]["sha256"]:
-        destination.unlink(missing_ok=True)
-        return _finish(
-            _fail(report, "publish", "published bytes differ from the verified copy"), patch_root
         )
 
     masters = [m.get("name") for m in vdata.get("patch_masters") or [] if isinstance(m, dict)]

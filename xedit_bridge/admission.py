@@ -10,14 +10,18 @@ import struct
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 from . import config as cfgmod
-from . import labgate, locks
+from . import labgate, localization, locks
 
 PROFILE = "admitted"
 CORE = ("Skyrim.esm", "Update.esm", "Dawnguard.esm", "HearthFires.esm", "Dragonborn.esm")
 HEADER_LIMIT = 1024 * 1024
+#: Nombres de dispositivo que Windows no admite como archivo (con o sin extensión).
+_DEVICE = re.compile(
+    r"(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9\u00b9\u00b2\u00b3])", re.I
+)
 PLUGIN = re.compile(r'[^\\/:*?"<>|\x00-\x1f]+\.(?:esm|esp|esl)', re.I)
 
 
@@ -30,13 +34,17 @@ class Mo2:
     profiles: Path
 
 
+def _reserved(name: str) -> bool:
+    return _DEVICE.fullmatch(name.split(".")[0].rstrip()) is not None
+
+
 def _plugin_name(name: str) -> str:
     if (
         not isinstance(name, str)
         or not PLUGIN.fullmatch(name)
         or Path(name).name != name
         or name.strip() != name
-        or Path(name).is_reserved()
+        or _reserved(name)
         or name.startswith("-")
     ):
         raise ValueError(f"invalid plugin name: {name!r}")
@@ -47,7 +55,7 @@ def _component(kind: str, name: str) -> str:
     if (
         not name
         or name.endswith(".")
-        or Path(name).is_reserved()
+        or _reserved(name)
         or name in (".", "..")
         or any(c in name for c in "\\/:")
         or name.strip() != name
@@ -112,16 +120,27 @@ def read_instance(instance: str | os.PathLike[str]) -> Mo2:
     )
 
 
+def _lines(path: Path) -> list[str]:
+    """MO2 guarda ``modlist.txt`` en UTF-8 y ``plugins.txt`` en la página de códigos del sistema."""
+    raw = path.read_bytes()
+    try:
+        return raw.decode("utf-8-sig").splitlines()
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", errors="strict").splitlines()
+
+
 def enabled_mods(view: Mo2, profile: str) -> list[str]:
     """Enabled mods of an MO2 profile, highest priority first (top of ``modlist.txt``)."""
     modlist = view.profiles / _component("profile", profile) / "modlist.txt"
     if not modlist.is_file():
         raise ValueError(f"MO2 profile not found: {profile!r}")
-    return [
-        _component("mod", line[1:].strip())
-        for line in modlist.read_text(encoding="utf-8-sig", errors="strict").splitlines()
-        if line.startswith("+")
-    ]
+    return [_component("mod", line[1:].strip()) for line in _lines(modlist) if line.startswith("+")]
+
+
+def _folders(view: Mo2, profile: str) -> list[Path]:
+    """Carpetas que ve el juego a través de MO2, de mayor a menor prioridad."""
+    mods = [view.mods / mod for mod in enabled_mods(view, profile)]
+    return [folder for folder in (view.overwrite, *mods, view.game_data) if folder.is_dir()]
 
 
 def sources(view: Mo2, profile: str) -> dict[str, tuple[str, Path]]:
@@ -139,6 +158,23 @@ def sources(view: Mo2, profile: str) -> dict[str, tuple[str, Path]]:
             if path.is_file() and path.suffix.lower() in (".esm", ".esp", ".esl"):
                 table.setdefault(path.name.lower(), (origin, path))
     return table
+
+
+def loads_first(path: Path) -> bool:
+    """El motor carga antes los ``.esm``/``.esl`` y todo plugin con el indicador ESM."""
+    if path.suffix.lower() in (".esm", ".esl"):
+        return True
+    with path.open("rb") as stream:
+        head = stream.read(12)
+    return len(head) == 12 and head[:4] == b"TES4" and bool(head[8] & 1)
+
+
+def creation_club(game: Path) -> list[str]:
+    """Plugins de ``Skyrim.ccc``: el juego los carga siempre que estén en Data."""
+    path = game / "Skyrim.ccc"
+    if not path.is_file():
+        return []
+    return [name for name in (line.strip() for line in _lines(path)) if PLUGIN.fullmatch(name)]
 
 
 def masters(path: str | os.PathLike[str]) -> list[str]:
@@ -231,6 +267,113 @@ def _copy(src: Path, writer: BinaryIO) -> str:
     return digest.hexdigest()
 
 
+def _table(folder: Path) -> dict[str, tuple[str, Path]]:
+    return {
+        p.name.lower(): ("data", p)
+        for p in folder.iterdir()
+        if p.is_file() and p.suffix.lower() in (".esp", ".esm", ".esl")
+    }
+
+
+def _game_inis(view: Mo2 | None, profile: str | None) -> list[Path]:
+    """INI que pueden fijar el idioma, del más al menos específico."""
+    names = ("skyrimcustom.ini", "skyrim.ini")
+    found = []
+    if view is not None and profile:
+        folder = view.profiles / _component("profile", profile)
+        found += [folder / name for name in names]
+    home = Path(os.path.expanduser("~"))
+    for documents in ("Documents", "OneDrive/Documents", "OneDrive/Documentos"):
+        folder = home / documents / "My Games" / "Skyrim Special Edition"
+        found += [folder / name for name in names]
+    return found
+
+
+@dataclass(frozen=True)
+class Texts:
+    """Textos localizados que acompañan a una copia."""
+
+    language: str
+    files: dict[str, bytes]
+    missing: list[str]
+    notes: list[str]
+
+    def manifest(self, entries: dict[str, dict]) -> dict:
+        return {
+            "language": self.language,
+            "strings": entries,
+            "missing_strings": self.missing,
+        }
+
+    def same_as(self, profile: cfgmod.Profile) -> bool:
+        return (
+            profile.language == self.language
+            and profile.missing_strings == self.missing
+            and {name: entry["sha256"] for name, entry in profile.strings.items()}
+            == {name: hashlib.sha256(raw).hexdigest() for name, raw in self.files.items()}
+        )
+
+    def copy(self, pending: cfgmod.PendingFiles, data: Path) -> dict[str, dict]:
+        entries: dict[str, dict] = {}
+        if self.files:
+            folder = data / labgate.STRINGS
+            pending.mkdir(folder)
+            for name, raw in self.files.items():
+                target = folder / name
+                with pending.open(target) as output:
+                    output.write(raw)
+                os.chmod(target, stat.S_IREAD)
+                entries[name] = labgate.capture(target)
+        return entries
+
+
+def _texts(
+    folders: list[Path], inputs: dict[str, Path], language: str | None, inis: list[Path]
+) -> Texts:
+    """Buscar los ``Strings`` de los plugins localizados. Si faltan se avisa, no se inventa."""
+    chosen = (
+        localization.normalize_language(language)
+        if language
+        else localization.language_from_ini(inis) or "english"
+    )
+    plugins = list(inputs.items())
+    files, missing, notes = localization.collect(folders, plugins, chosen)
+    if missing and not files and not language:
+        # El INI puede faltar o no coincidir con el idioma instalado del juego.
+        for other in localization.LANGUAGES:
+            if other != chosen:
+                found = localization.collect(folders, plugins, other)
+                if found[0]:
+                    chosen, (files, missing, notes) = other, found
+                    break
+    return Texts(chosen, files, missing, notes)
+
+
+def _manifest_texts(manifest: dict) -> dict:
+    """Campos de textos de un manifiesto. Los anteriores a 1.6 no los tienen."""
+    language = manifest.get("language", "english")
+    strings = manifest.get("strings", {})
+    missing = manifest.get("missing_strings", [])
+    if (
+        not isinstance(language, str)
+        or not isinstance(strings, dict)
+        or not all(
+            isinstance(name, str)
+            and re.fullmatch(r'[^\\/:*?"<>|\x00-\x1f]+\.(?:strings|dlstrings|ilstrings)', name)
+            and _valid_entry(entry)
+            for name, entry in strings.items()
+        )
+        or not isinstance(missing, list)
+        or not all(isinstance(name, str) for name in missing)
+    ):
+        raise ValueError("Invalid localized text entries in manifest")
+    return {
+        "language": localization.normalize_language(language),
+        "strings": strings,
+        "missing_strings": missing,
+    }
+
+
 def _valid_digest(value: object) -> bool:
     return isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value) is not None
 
@@ -299,25 +442,32 @@ def profile_for(cfg: cfgmod.Config, target: str | None = None) -> cfgmod.Profile
     files = manifest["files"]
     if set(names) != set(files) or not all(_valid_entry(entry) for entry in files.values()):
         raise ValueError("Invalid admission file entries")
-    return cfgmod.Profile(name, root / "Data", names, files)
+    return cfgmod.Profile(name, root / "Data", names, files, **_manifest_texts(manifest))
 
 
-def admit(instance, profile, target, cfg: cfgmod.Config, *, data_dir: Path | None = None):
+def admit(
+    instance,
+    profile,
+    target,
+    cfg: cfgmod.Config,
+    *,
+    data_dir: Path | None = None,
+    language: str | None = None,
+):
     """Publicar una copia completa por objetivo. Una falla deja vigente la copia anterior."""
     target = _plugin_name(target)
     labgate.check_product(cfg)
     if data_dir is not None:
         if instance or profile or not data_dir.is_dir():
             raise ValueError("Use a Data folder or an MO2 instance and profile")
-        table = {
-            p.name.lower(): ("data", p)
-            for p in data_dir.iterdir()
-            if p.is_file() and p.suffix.lower() in (".esp", ".esm", ".esl")
-        }
+        table = _table(data_dir)
+        folders, inis = [data_dir], _game_inis(None, None)
     else:
         if not instance or not profile:
             raise ValueError("--mo2 requires --profile")
-        table = sources(read_instance(instance), profile)
+        view = read_instance(instance)
+        table = sources(view, profile)
+        folders, inis = _folders(view, profile), _game_inis(view, profile)
     if target.lower() not in table:
         raise ValueError(f"{target} not found in the selected source")
     target = _plugin_name(table[target.lower()][1].name)
@@ -325,14 +475,15 @@ def admit(instance, profile, target, cfg: cfgmod.Config, *, data_dir: Path | Non
     if not mutex.acquire(locks.ADMISSION_TIMEOUT):
         raise RuntimeError("Another admission is in progress")
     try:
-        return _publish(cfg, table, target)
+        names = [_plugin_name(n) for n in closure(table, target)]
+        inputs = {n: table[n.lower()][1] for n in names}
+        return _publish(cfg, inputs, target, _texts(folders, inputs, language, inis))
     finally:
         mutex.release()
 
 
-def _publish(cfg, table, target):
-    names = [_plugin_name(n) for n in closure(table, target)]
-    inputs = {n: table[n.lower()][1] for n in names}
+def _publish(cfg, inputs, target, texts):
+    names = list(inputs)
     original = {n: labgate.capture(path) for n, path in inputs.items()}
     index = _index(cfg)
     key = target.lower()
@@ -341,6 +492,7 @@ def _publish(cfg, table, target):
         previous
         and previous.plugins == names
         and all(previous.entries[n]["sha256"] == original[n]["sha256"] for n in names)
+        and texts.same_as(previous)
     )
     with cfgmod.PendingFiles() as pending:
         if previous is not None and reuse:
@@ -365,9 +517,18 @@ def _publish(cfg, table, target):
             copied = {n.lower(): ("copy", data / n) for n in names}
             if closure(copied, target) != names:
                 raise labgate.IntegrityChanged("Master list changed during admission")
-            labgate.check_admitted(cfg, cfgmod.Profile(target, data, names, entries))
+            strings = texts.copy(pending, data)
+            labgate.check_admitted(
+                cfg, cfgmod.Profile(target, data, names, entries, strings=strings)
+            )
             pending.write_json(
-                root / "manifest.json", {"target": target, "closure": names, "files": entries}
+                root / "manifest.json",
+                {
+                    "target": target,
+                    "closure": names,
+                    "files": entries,
+                    **texts.manifest(strings),
+                },
             )
         if any(
             labgate.signature(src) != original[n]["identity_size_mtime_links"]
@@ -390,6 +551,8 @@ def _publish(cfg, table, target):
         "reused": names if reuse else [],
         # Se reemplaza la referencia del índice y se conserva la copia anterior.
         "replaced": [] if previous is None or reuse else [previous.data_path.parent.name],
+        "language": texts.language,
+        "warnings": _text_warnings(texts),
         "data": str(root / "Data"),
         "manifest": str(manifest),
     }
@@ -410,7 +573,7 @@ def read_plugins_txt(view: Mo2, profile: str) -> list[str]:
     if not path.is_file():
         raise ValueError(f"MO2 profile plugins.txt not found: {profile!r}")
     enabled: list[str] = []
-    for line in path.read_text(encoding="utf-8-sig", errors="strict").splitlines():
+    for line in _lines(path):
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
@@ -445,129 +608,133 @@ def _masters_map(table: dict[str, tuple[str, Path]], names: list[str]) -> dict[s
     return result
 
 
-def validate_load_order(table: dict[str, tuple[str, Path]], plugins: list[str]) -> list[str]:
-    """Validate ``plugins.txt`` order and return the effective load order.
+def _priority(names: list[str], cc: list[str], table: dict[str, tuple[str, Path]]) -> list[str]:
+    """Reordenar como el motor: oficiales, Creation Club, masters y después el resto."""
+    official = {name.lower(): i for i, name in enumerate(CORE)}
+    club = {name.lower(): i for i, name in enumerate(cc)}
 
-    Rules (doc etapa 1):
-    - every entry must exist in ``table`` (winning file per MO2 precedence);
-    - every declared master must exist in ``table``;
-    - a master listed in ``plugins.txt`` must appear *before* its dependent,
-      otherwise the snapshot is blocked with the disputed position;
-    - masters absent from ``plugins.txt`` but present in ``table`` are
-      implicit: they are inserted before the first dependent that needs them
-      (topological order among implicits themselves);
-    - cycles are rejected.
+    def key(name: str) -> tuple[int, int]:
+        lower = name.lower()
+        if lower in official:
+            return 0, official[lower]
+        if lower in club:
+            return 1, club[lower]
+        return (2 if loads_first(table[lower][1]) else 3), 0
 
-    Returns filenames with the case from ``table`` (the winning file).
-    """
-    if not plugins:
-        raise ValueError("load order is empty")
-    # Resolve to table filenames, preserving plugins.txt order.
-    ordered: list[str] = []
-    for name in plugins:
-        key = name.lower()
-        if key not in table:
-            raise ValueError(f"plugins.txt lists plugins not found in sources: {name}")
-        ordered.append(table[key][1].name)
-    if len({n.lower() for n in ordered}) != len(ordered):
-        raise ValueError("duplicate plugin in load order")
+    # sorted es estable: dentro de cada grupo se respeta el orden recibido.
+    return sorted(names, key=key)
 
-    masters_by_plugin = _masters_map(table, ordered)
-    # Collect implicit masters (in table, not in plugins.txt) transitively.
-    listed = {n.lower() for n in ordered}
-    implicit: set[str] = set()
-    stack = list(ordered)
+
+def _with_masters(
+    table: dict[str, tuple[str, Path]], names: list[str]
+) -> tuple[list[str], dict[str, list[str]]]:
+    """Masters antes que sus dependientes (postorden iterativo) y el mapa de masters."""
+    known = _masters_map(table, names)
+    order: list[str] = []
+    done: set[str] = set()
+    active: dict[str, None] = {}
+    stack = [(name, False) for name in reversed(names)]
     while stack:
-        current = stack.pop()
-        for parent in masters_by_plugin.get(current, []):
-            if parent.lower() not in listed and parent.lower() not in implicit:
-                implicit.add(parent.lower())
-                # Resolve the implicit master's own masters too.
-                if parent not in masters_by_plugin:
-                    masters_by_plugin[parent] = _masters_map(table, [parent])[parent]
-                stack.append(parent)
+        name, exiting = stack.pop()
+        key = name.lower()
+        if exiting:
+            del active[key]
+            done.add(key)
+            order.append(name)
+            continue
+        if key in done:
+            continue
+        if key in active:
+            raise ValueError("master cycle: " + " -> ".join([*active, key]))
+        active[key] = None
+        stack.append((name, True))
+        if name not in known:
+            known[name] = _masters_map(table, [name])[name]
+        stack.extend((parent, False) for parent in reversed(known[name]))
+    return order, known
 
-    # Strict order check for listed masters.
-    position = {n.lower(): i for i, n in enumerate(ordered)}
-    for name in ordered:
-        for parent in masters_by_plugin.get(name, []):
-            if parent.lower() in position and position[parent.lower()] > position[name.lower()]:
+
+def _check_masters_first(order: list[str], known: dict[str, list[str]]) -> None:
+    position = {name.lower(): i for i, name in enumerate(order)}
+    for name in order:
+        for parent in known[name]:
+            if position[parent.lower()] >= position[name.lower()]:
                 raise ValueError(
                     f"load order conflict: master {parent} must load before {name} "
                     f"(positions {position[parent.lower()]} > {position[name.lower()]})"
                 )
 
-    # Build effective order: plugins.txt order with implicits inserted
-    # topologically before their first dependent (DFS post-order).
-    effective: list[str] = []
-    done: set[str] = set()
-    active: dict[str, None] = {}
 
-    def visit(name: str) -> None:
+def validate_load_order(
+    table: dict[str, tuple[str, Path]], plugins: list[str], cc: list[str] | None = None
+) -> list[str]:
+    """Validate ``plugins.txt`` order and return the effective load order.
+
+    Rules:
+    - every entry must exist in ``table`` (winning file per MO2 precedence);
+    - the official masters and the Creation Club plugins present in ``table``
+      are always loaded, listed or not, exactly like the game does;
+    - ``.esm``/``.esl`` files and ESM-flagged plugins load before the rest;
+    - every declared master must exist in ``table`` and, after that ordering,
+      must come *before* its dependent, otherwise the snapshot is blocked with
+      the disputed position;
+    - masters absent from ``plugins.txt`` but present in ``table`` are
+      implicit: they are inserted before the first dependent that needs them.
+
+    Returns filenames with the case from ``table`` (the winning file).
+    """
+    if not plugins:
+        raise ValueError("load order is empty")
+    cc = [name for name in cc or [] if name.lower() in table]
+    ordered: list[str] = []
+    seen: set[str] = set()
+    always = [name for name in (*CORE, *cc) if name.lower() in table]
+    for name in plugins:
         key = name.lower()
-        if key in done:
-            return
-        if key in active:
-            raise ValueError("master cycle: " + " -> ".join([*active, key]))
-        active[key] = None
-        for parent in masters_by_plugin.get(name, []):
-            visit(parent)
-        del active[key]
-        done.add(key)
-        effective.append(table[key][1].name)
+        if key not in table:
+            raise ValueError(f"plugins.txt lists plugins not found in sources: {name}")
+        if key in seen:
+            raise ValueError("duplicate plugin in load order")
+        seen.add(key)
+    for name in [*always, *plugins]:
+        actual = table[name.lower()][1].name
+        if actual not in ordered:
+            ordered.append(actual)
 
-    for name in ordered:
-        visit(name)
-    # Any implicit not reached (should not happen) is appended in topo order.
-    for key in sorted(implicit):
-        if key not in done:
-            visit(table[key][1].name)
+    listed = {name.lower() for name in ordered}
+    known = _masters_map(table, ordered)
+    base = _priority(ordered, cc, table)
+    # Entre los plugins que el usuario activó, su orden manda: un master después de su
+    # dependiente se informa. Solo los masters implícitos se pueden colocar solos.
+    position = {name.lower(): i for i, name in enumerate(base)}
+    for name in base:
+        for parent in known[name]:
+            if parent.lower() in listed and position[parent.lower()] >= position[name.lower()]:
+                raise ValueError(
+                    f"load order conflict: master {parent} must load before {name} "
+                    f"(positions {position[parent.lower()]} > {position[name.lower()]})"
+                )
+    expanded, known = _with_masters(table, base)
+    effective = _priority(expanded, cc, table)
+    _check_masters_first(effective, known)
+    return effective
 
-    # The engine always loads the official masters before user plugins at
-    # runtime (observed against SSEEdit 4.1.5f), so promote the present CORE
-    # masters to the front in canonical order. Safe: an official master never
-    # depends on a user plugin, and every non-CORE entry already passed the
-    # "master before dependent" check.
-    core_keys = {c.lower() for c in CORE}
-    by_key = {n.lower(): n for n in effective}
-    front = [by_key[c.lower()] for c in CORE if c.lower() in by_key]
-    rest = [n for n in effective if n.lower() not in core_keys]
-    return front + rest
 
-
-def load_order_from_data(table: dict[str, tuple[str, Path]]) -> list[str]:
+def load_order_from_data(
+    table: dict[str, tuple[str, Path]], cc: list[str] | None = None
+) -> list[str]:
     """Effective order for a plain Data folder (no plugins.txt).
 
-    Topological sort over every plugin in ``table`` with the five core
-    masters first (in CORE order). Deterministic: ties break alphabetically.
+    Same grouping as the engine (official, Creation Club, masters, rest) with a
+    topological sort inside it. Deterministic: ties break alphabetically.
     """
     if not table:
         raise ValueError("Data folder contains no plugins")
-    names = [table[key][1].name for key in table]
-    masters_by_plugin = _masters_map(table, names)
-    # Seed order: CORE first, then the rest alphabetically.
-    core_lower = {n.lower() for n in CORE}
-    seed = [table[n.lower()][1].name for n in CORE if n.lower() in table]
-    seed += sorted((n for n in names if n.lower() not in core_lower), key=str.lower)
-    effective: list[str] = []
-    done: set[str] = set()
-    active: dict[str, None] = {}
-
-    def visit(name: str) -> None:
-        key = name.lower()
-        if key in done:
-            return
-        if key in active:
-            raise ValueError("master cycle: " + " -> ".join([*active, key]))
-        active[key] = None
-        for parent in masters_by_plugin.get(name, []):
-            visit(parent)
-        del active[key]
-        done.add(key)
-        effective.append(table[key][1].name)
-
-    for name in seed:
-        visit(name)
+    names = sorted((path.name for _origin, path in table.values()), key=str.lower)
+    cc = [name for name in cc or [] if name.lower() in table]
+    expanded, known = _with_masters(table, _priority(names, cc, table))
+    effective = _priority(expanded, cc, table)
+    _check_masters_first(effective, known)
     return effective
 
 
@@ -636,6 +803,7 @@ def snapshot_for(cfg: cfgmod.Config, snapshot_id: str | None = None) -> cfgmod.P
         snapshot_id=requested,
         load_order=names,
         masters=masters_map,
+        **_manifest_texts(manifest),
     )
 
 
@@ -654,12 +822,31 @@ def snapshot_info(cfg: cfgmod.Config, snapshot_id: str | None = None) -> dict:
         "instance": manifest.get("instance"),
         "profile": manifest.get("profile"),
         "source": manifest.get("source"),
+        "language": profile.language,
+        "missing_strings": profile.missing_strings,
         "data": str(profile.data_path),
         "manifest": str(manifest_path),
     }
 
 
-def admit_snapshot(instance, profile, cfg: cfgmod.Config, *, data_dir: Path | None = None) -> dict:
+def _text_warnings(texts: Texts) -> list[str]:
+    warnings = [f"No se pudo leer {note}" for note in texts.notes]
+    if texts.missing:
+        warnings.append(
+            f"Faltan los textos en {texts.language} de: {', '.join(texts.missing)}. "
+            "Sus nombres se verán como error y no se podrán copiar a un parche."
+        )
+    return warnings
+
+
+def admit_snapshot(
+    instance,
+    profile,
+    cfg: cfgmod.Config,
+    *,
+    data_dir: Path | None = None,
+    language: str | None = None,
+) -> dict:
     """Publish a coherent copy of the *whole* effective load order.
 
     Unlike :func:`admit` (closure of one target), this captures every enabled
@@ -670,13 +857,11 @@ def admit_snapshot(instance, profile, cfg: cfgmod.Config, *, data_dir: Path | No
     if data_dir is not None:
         if instance or profile or not data_dir.is_dir():
             raise ValueError("Use a Data folder or an MO2 instance and profile")
-        table = {
-            p.name.lower(): ("data", p)
-            for p in data_dir.iterdir()
-            if p.is_file() and p.suffix.lower() in (".esp", ".esm", ".esl")
-        }
-        load_order = load_order_from_data(table)
-        instance_name: str | None = None
+        table = _table(data_dir)
+        load_order = load_order_from_data(table, creation_club(data_dir.absolute().parent))
+        folders, inis = [data_dir], _game_inis(None, None)
+        listed = load_order
+        instance_name: str | None = str(data_dir.absolute())
         profile_name: str | None = None
         source = "data"
     else:
@@ -684,20 +869,53 @@ def admit_snapshot(instance, profile, cfg: cfgmod.Config, *, data_dir: Path | No
             raise ValueError("--mo2 requires --profile")
         view = read_instance(instance)
         table = sources(view, profile)
-        load_order = validate_load_order(table, read_plugins_txt(view, profile))
-        instance_name = str(instance)
+        listed = read_plugins_txt(view, profile)
+        cc = creation_club(view.game_data.parent)
+        load_order = validate_load_order(table, listed, cc)
+        folders, inis = _folders(view, profile), _game_inis(view, profile)
+        listed = [*listed, *CORE, *cc]
+        instance_name = str(Path(instance).absolute())
         profile_name = profile
         source = "mo2"
     mutex = locks.ProcessMutex(locks.name_for(cfg.root))
     if not mutex.acquire(locks.ADMISSION_TIMEOUT):
         raise RuntimeError("Another admission is in progress")
     try:
-        return _publish_snapshot(cfg, table, load_order, instance_name, profile_name, source)
+        inputs = {n: table[n.lower()][1] for n in load_order}
+        texts = _texts(folders, inputs, language, inis)
+        result = _publish_snapshot(
+            cfg, table, load_order, instance_name, profile_name, source, texts
+        )
     finally:
         mutex.release()
+    active = {name.lower() for name in listed}
+    implicit = [name for name in load_order if name.lower() not in active]
+    result["warnings"] = _text_warnings(texts)
+    if implicit:
+        result["warnings"].append(
+            "Se incluyeron masters que no están activos en MO2 y el juego los necesita: "
+            + ", ".join(implicit)
+        )
+    return result
 
 
-def _publish_snapshot(cfg, table, load_order, instance_name, profile_name, source):
+def recapture(cfg: cfgmod.Config) -> dict:
+    """Repetir el último snapshot desde el mismo origen que eligió la persona."""
+    current = snapshot_for(cfg)
+    manifest = labgate.read(current.data_path.parent / "manifest.json")
+    origin, source = manifest.get("instance"), manifest.get("source")
+    if not isinstance(origin, str) or source not in ("mo2", "data"):
+        raise ValueError(
+            "El último snapshot no registró su origen. Repetí 'bridge.py admit-snapshot' una vez."
+        )
+    if source == "data":
+        return admit_snapshot(None, None, cfg, data_dir=Path(origin), language=current.language)
+    return admit_snapshot(Path(origin), manifest.get("profile"), cfg, language=current.language)
+
+
+def _publish_snapshot(
+    cfg, table, load_order, instance_name, profile_name, source, texts
+) -> dict[str, Any]:
     names = [_plugin_name(n) for n in load_order]
     inputs = {n: table[n.lower()][1] for n in names}
     original = {n: labgate.capture(path) for n, path in inputs.items()}
@@ -714,6 +932,7 @@ def _publish_snapshot(cfg, table, load_order, instance_name, profile_name, sourc
         and previous.load_order == names
         and previous.masters == masters_map
         and all(previous.entries[n]["sha256"] == original[n]["sha256"] for n in names)
+        and texts.same_as(previous)
     )
     with cfgmod.PendingFiles() as pending:
         if previous is not None and reuse:
@@ -738,11 +957,9 @@ def _publish_snapshot(cfg, table, load_order, instance_name, profile_name, sourc
                 if entries[name]["sha256"] != digest:
                     raise labgate.IntegrityChanged(f"Copy changed: {name}")
             copied = {n.lower(): ("copy", data / n) for n in names}
-            if (
-                load_order_from_data(copied) != names
-                and validate_load_order(copied, names) != names
-            ):
+            if _masters_map(copied, names) != masters_map:
                 raise labgate.IntegrityChanged("Load order changed during snapshot")
+            strings = texts.copy(pending, data)
             labgate.check_admitted(
                 cfg,
                 cfgmod.Profile(
@@ -753,6 +970,7 @@ def _publish_snapshot(cfg, table, load_order, instance_name, profile_name, sourc
                     snapshot_id=snapshot_id,
                     load_order=names,
                     masters=masters_map,
+                    strings=strings,
                 ),
             )
             pending.write_json(
@@ -765,6 +983,7 @@ def _publish_snapshot(cfg, table, load_order, instance_name, profile_name, sourc
                     "load_order": names,
                     "files": entries,
                     "masters": masters_map,
+                    **texts.manifest(strings),
                 },
             )
         if any(
@@ -791,6 +1010,7 @@ def _publish_snapshot(cfg, table, load_order, instance_name, profile_name, sourc
         "copied": [] if reuse else names,
         "reused": names if reuse else [],
         "replaced": [] if previous is None or reuse else [previous.snapshot_id],
+        "language": texts.language,
         "data": str(root / "Data"),
         "manifest": str(manifest),
     }

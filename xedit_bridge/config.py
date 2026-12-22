@@ -9,7 +9,7 @@ import shutil
 import stat
 import sys
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO
 
@@ -91,6 +91,10 @@ class Profile:
     snapshot_id: str | None = None
     load_order: list[str] | None = None
     masters: dict | None = None
+    # Textos localizados (Data/Strings) que acompañan a los plugins del snapshot.
+    strings: dict = field(default_factory=dict)
+    language: str = "english"
+    missing_strings: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -100,8 +104,9 @@ class Config:
     audit_only = True
     game = "sse"
     game_flag = "-SSE"
-    timeout = 60
-    max_timeout = 120
+    # Un orden de carga grande tarda varios minutos en abrirse: el límite tiene que cubrirlo.
+    timeout = 300
+    max_timeout = 1800
     max_field_chars = 1024
     max_response_chars = 200_000
 
@@ -114,11 +119,12 @@ class Config:
         return self.root / "work"
 
     def status(self):
-        from . import win32uia
+        from . import authoring, win32uia
         from .admission import _index, _snapshot_index
 
         index = _index(self)
         snapshots = _snapshot_index(self)
+        writing = authoring.settings(self)
         return {
             "game": self.game,
             "engine": "SSEEdit 4.1.5f",
@@ -128,6 +134,12 @@ class Config:
             "last": index["last"],
             "snapshots": sorted(snapshots["snapshots"]),
             "last_snapshot": snapshots["last"],
+            "default_timeout_s": self.timeout,
+            "max_timeout_s": self.max_timeout,
+            "ai_writing": {
+                "enabled": writing is not None,
+                "output": writing["output"] if writing else None,
+            },
         }
 
     def bound_timeout(self, timeout: int | None) -> int:
@@ -170,19 +182,33 @@ def _settings(instance: str, identity: dict) -> dict:
     }
 
 
+def _mcp_args(directory: Path) -> list[str]:
+    return ["-I", "-S", "-B", str(directory / "run_mcp.py"), str(directory / "config.json")]
+
+
+def _mcp_json(directory: Path, cfg: Config, pending: PendingFiles) -> dict:
+    """Bloque ``mcpServers`` que usan Claude Desktop, Claude Code, Cursor y otros clientes."""
+    server = {
+        "command": sys.executable,
+        "args": _mcp_args(directory),
+        "env": cfg.environment(pending=pending),
+    }
+    return {"mcpServers": {"xedit-bridge": server}}
+
+
 def _mcp_example(directory: Path, cfg: Config, pending: PendingFiles) -> str:
     # Las rutas son propias de esta instalación. Los literales JSON también son cadenas TOML.
     def quote(value):
         return json.dumps(str(value), ensure_ascii=False)
 
-    args = ["-I", "-S", "-B", str(directory / "run_mcp.py"), str(directory / "config.json")]
+    args = _mcp_args(directory)
     lines = [
         "[mcp_servers.xedit_bridge_local]",
         f"command = {quote(sys.executable)}",
         f"args = {json.dumps(args, ensure_ascii=False)}",
         f"cwd = {quote(directory)}",
         "startup_timeout_sec = 30",
-        "tool_timeout_sec = 300",
+        f"tool_timeout_sec = {cfg.max_timeout}",
         "enabled = false",
         "",
         "[mcp_servers.xedit_bridge_local.env]",
@@ -205,6 +231,10 @@ def setup(exe: Path, directory: Path = ROOT) -> Path:
     labgate.physical(example_path)
     if example_path.exists():
         raise FileExistsError(f"Ya existe el ejemplo MCP: {example_path}")
+    json_path = directory / "mcp.example.json"
+    labgate.physical(json_path)
+    if json_path.exists():
+        raise FileExistsError(f"Ya existe el ejemplo MCP: {json_path}")
     instance = uuid.uuid4().hex[:12]
     root = directory / ".bridge" / instance
     with PendingFiles() as pending:
@@ -219,6 +249,7 @@ def setup(exe: Path, directory: Path = ROOT) -> Path:
         pending.write_json(temporary, _settings(instance, cfg.identity))
         with pending.open(example_path) as stream:
             stream.write(example.encode("utf8"))
+        pending.write_json(json_path, _mcp_json(directory, cfg, pending))
         pending.publish(temporary, config, replace=False)
     return config
 

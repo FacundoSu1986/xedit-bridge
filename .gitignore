@@ -2,6 +2,7 @@
 /.bridge/
 /config.json
 /codex-mcp.example.toml
+/mcp.example.json
 .env
 .env.*
 *.log

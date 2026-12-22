@@ -7,7 +7,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import admission, config, labgate, locks
+from . import admission, config, fsx, labgate, locks
 
 _ID = re.compile("[a-f0-9]{16}")
 _SESSION_FILES = {
@@ -24,6 +24,7 @@ _SESSION_FILES = {
     "plugins.sseviewsettings",
     "integrity/before.json",
     "integrity/after.json",
+    "plan.json",
 }
 _SESSION_DIRS = {"ini", "scripts", "settings", "backups", "temp", "saves", "cache", "integrity"}
 
@@ -51,6 +52,12 @@ def refresh(path: Path) -> dict:
             profile = admission.profile_for(current, target)
             with _exclusive(profile.data_path):
                 labgate.check_admitted(current, profile)
+        last = admission._snapshot_index(current)["last"]
+        if last is not None:
+            # Las demás copias se vuelven a comprobar cada vez que se usan.
+            profile = admission.snapshot_for(current, last)
+            with _exclusive(profile.data_path):
+                labgate.check_admitted(current, profile)
         if old.identity != current.identity:
             temp = old.root / f"refresh-{uuid.uuid4().hex}.tmp"
             with config.PendingFiles() as pending:
@@ -72,14 +79,13 @@ def _validate_copy(cfg: config.Config, folder: Path) -> tuple[set[str], set[str]
     manifest = folder / "manifest.json"
     labgate.physical(manifest)
     data = labgate.read(manifest)
-    if (
-        not isinstance(data, dict)
-        or not isinstance(data.get("closure"), list)
-        or not isinstance(data.get("files"), dict)
-    ):
+    # Una admisión guarda el cierre de un objetivo; un snapshot, el orden completo.
+    listed = data.get("load_order", data.get("closure")) if isinstance(data, dict) else None
+    if not isinstance(listed, list) or not listed or not isinstance(data.get("files"), dict):
         raise ValueError("Manifiesto inválido")
-    names = [admission._plugin_name(n) for n in data["closure"]]
-    target = admission._plugin_name(data.get("target", ""))
+    names = [admission._plugin_name(n) for n in listed]
+    target = admission._plugin_name(data.get("target") or names[-1])
+    texts = admission._manifest_texts(data)["strings"]
     if (
         target not in names
         or len(names) != len(set(names))
@@ -90,12 +96,27 @@ def _validate_copy(cfg: config.Config, folder: Path) -> tuple[set[str], set[str]
     # El manifiesto es el último archivo que se retira.
     remaining = folder / "Data"
     labgate.physical(remaining)
-    present = [f.name for f in remaining.iterdir()]
+    present = [f.name for f in remaining.iterdir() if f.name != labgate.STRINGS]
     if not set(present).issubset(names) or set(names) != set(data["files"]):
         raise ValueError("El contenido difiere del manifiesto")
-    entries = {n: data["files"][n] for n in present}
-    labgate.check_admitted(cfg, config.Profile(target, remaining, present, entries))
-    return {"manifest.json", *("Data/" + name for name in names)}, {"Data"}
+    subfolder = remaining / labgate.STRINGS
+    labgate.physical(subfolder)
+    kept = [f.name for f in subfolder.iterdir()] if subfolder.is_dir() else []
+    if not set(kept).issubset(texts):
+        raise ValueError("El contenido difiere del manifiesto")
+    labgate.check_admitted(
+        cfg,
+        config.Profile(
+            target,
+            remaining,
+            present,
+            {n: data["files"][n] for n in present},
+            strings={n: texts[n] for n in kept},
+        ),
+    )
+    files = {f"Data/{name}" for name in names}
+    files |= {f"Data/{labgate.STRINGS}/{name}" for name in texts}
+    return {"manifest.json", *files}, {"Data", f"Data/{labgate.STRINGS}"}
 
 
 def _clear(folder: Path, allowed: set[str], directories: set[str], apply: bool) -> int:
@@ -155,7 +176,8 @@ def _folders(root: Path) -> list[Path]:
     return sorted(result, key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True)
 
 
-def _owner(session: Path) -> str:
+def _owner(cfg: config.Config, session: Path) -> Path:
+    """Carpeta Data que usó una sesión: su mutex indica si el motor sigue trabajando."""
     marker = session / "owner.json"
     labgate.physical(marker)
     data = labgate.read(marker)
@@ -166,18 +188,86 @@ def _owner(session: Path) -> str:
         or not _ID.fullmatch(data["admission_id"])
     ):
         raise ValueError("Sesión sin identificación válida")
-    return data["admission_id"]
+    parents = {
+        "admissions": cfg.root / "admissions",
+        "snapshots": cfg.root / "snapshots",
+        "patches": cfg.work_dir / "patches",
+    }
+    kind = data.get("kind", "admissions")
+    if kind not in parents:
+        raise ValueError("Sesión sin identificación válida")
+    return parents[kind] / data["admission_id"] / "Data"
 
 
-def clean(cfg: config.Config, keep_last: int, unused_admissions: bool, apply: bool) -> dict:
-    """Respetar el índice de admisiones y el mutex de cada sesión en curso."""
+def _remove(cfg: config.Config, folder: Path, apply: bool) -> int:
+    """Retirar una copia que ningún índice usa, con el mutex que toma el motor."""
+    with _exclusive(folder / "Data"):
+        files, dirs = _validate_copy(cfg, folder)
+        return _clear(folder, files, dirs, apply)
+
+
+def _drop_snapshots(cfg: config.Config, keep: int, apply: bool, report: dict) -> None:
+    """Conservar los ``keep`` snapshots más recientes; el último siempre queda."""
+    index = admission._snapshot_index(cfg)
+    folders = _folders(cfg.root / "snapshots")
+    known = [folder.name for folder in folders if folder.name in index["snapshots"]]
+    kept = [index["last"], *(name for name in known if name != index["last"])][: max(keep, 1)]
+    old = [folder for folder in folders if folder.name not in kept]
+    if apply and any(name not in kept for name in index["snapshots"]):
+        # Primero el índice: si el borrado se corta, no queda una entrada que apunte a nada.
+        index["snapshots"] = {k: v for k, v in index["snapshots"].items() if k in kept}
+        fsx.replace(cfg.root / "snapshots.json", index)
+    for folder in old:
+        _attempt(cfg, folder, lambda f=folder: _remove(cfg, f, apply), report)
+
+
+def _attempt(cfg: config.Config, folder: Path, action, report: dict) -> None:
+    relative = folder.relative_to(cfg.root).as_posix()
+    try:
+        report["candidates"].append({"path": relative, "bytes": action()})
+    except CleanupError as exc:
+        report["errors"].append({"path": relative, "reason": str(exc)})
+    except (ValueError, RuntimeError, OSError) as exc:
+        report["skipped"].append({"path": relative, "reason": str(exc)})
+
+
+def prune_snapshots(cfg: config.Config, keep: int = 2) -> list[str]:
+    """Retirar snapshots viejos después de una captura nueva. Cada uno ocupa varios GB."""
+    report: dict = {"candidates": [], "skipped": [], "errors": []}
+    with _exclusive(cfg.root):
+        _drop_snapshots(cfg, keep, True, report)
+    return [Path(item["path"]).name for item in report["candidates"]]
+
+
+def _session(cfg: config.Config, folder: Path, apply: bool) -> int:
+    with _exclusive(_owner(cfg, folder)):
+        return _clear(folder, _SESSION_FILES, _SESSION_DIRS, apply)
+
+
+def _staging(folder: Path, apply: bool) -> int:
+    """Copia del orden de carga que dejó una exportación interrumpida."""
+    data = folder / "Data"
+    with _exclusive(data):
+        labgate.physical(data)
+        size = sum(p.stat().st_size for p in data.rglob("*") if p.is_file())
+        if apply:
+            fsx.remove_tree(data)
+    return size
+
+
+def clean(
+    cfg: config.Config,
+    keep_last: int,
+    unused_admissions: bool,
+    apply: bool,
+    old_snapshots: bool = False,
+) -> dict:
+    """Respetar los índices de copias y el mutex de cada sesión en curso."""
     if keep_last < 0:
         raise ValueError("--keep-last debe ser cero o mayor")
-    candidates, skipped, errors = [], [], []
+    report: dict = {"candidates": [], "skipped": [], "errors": []}
     with _exclusive(cfg.root):
         labgate.check_product(cfg)
-        copies = cfg.root / "admissions"
-        sessions = _folders(cfg.work_dir / "runs")[keep_last:]
         expired = []
         if unused_admissions:
             index = admission._index(cfg)
@@ -186,28 +276,21 @@ def clean(cfg: config.Config, keep_last: int, unused_admissions: bool, apply: bo
             for name in index["targets"]:
                 labgate.check_admitted(cfg, admission.profile_for(cfg, name))
             referenced = {entry["id"] for entry in index["targets"].values()}
-            expired = [folder for folder in _folders(copies) if folder.name not in referenced]
-        for folder in [*sessions, *expired]:
-            relative = folder.relative_to(cfg.root).as_posix()
-            try:
-                is_copy = folder.parent == copies
-                version = folder.name if is_copy else _owner(folder)
-                with _exclusive(copies / version / "Data"):
-                    if is_copy:
-                        files, dirs = _validate_copy(cfg, folder)
-                    else:
-                        files, dirs = _SESSION_FILES, _SESSION_DIRS
-                    size = _clear(folder, files, dirs, apply)
-                candidates.append({"path": relative, "bytes": size})
-            except CleanupError as exc:
-                errors.append({"path": relative, "reason": str(exc)})
-            except (ValueError, RuntimeError, OSError) as exc:
-                skipped.append({"path": relative, "reason": str(exc)})
+            expired = [f for f in _folders(cfg.root / "admissions") if f.name not in referenced]
+        for folder in _folders(cfg.work_dir / "runs")[keep_last:]:
+            _attempt(cfg, folder, lambda f=folder: _session(cfg, f, apply), report)
+        for folder in _folders(cfg.work_dir / "patches"):
+            if (folder / "Data").exists():
+                _attempt(cfg, folder, lambda f=folder: _staging(f, apply), report)
+        for folder in expired:
+            _attempt(cfg, folder, lambda f=folder: _remove(cfg, f, apply), report)
+        if old_snapshots:
+            _drop_snapshots(cfg, 1, apply, report)
     return {
-        "ok": not errors,
-        "errors": errors,
+        "ok": not report["errors"],
+        "errors": report["errors"],
         "dry_run": not apply,
-        "candidates": candidates,
-        "skipped": skipped,
-        "bytes": sum(item["bytes"] for item in candidates),
+        "candidates": report["candidates"],
+        "skipped": report["skipped"],
+        "bytes": sum(item["bytes"] for item in report["candidates"]),
     }
