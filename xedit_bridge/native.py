@@ -315,6 +315,29 @@ def parse_log(
     }
 
 
+def _closure_for(profile, target):
+    """Plugins que hacen falta para chequear ``target``, en el orden de la copia.
+
+    El motor activa lo que recibe en la línea de comandos y chequea el último. Pasarle el
+    orden completo superaba el límite de Windows (32 767 caracteres) con perfiles grandes
+    y siempre chequeaba el último plugin, aunque se hubiera pedido otro.
+    """
+    if profile.masters is None:
+        # Una admisión ya es el cierre exacto de su objetivo.
+        if target != profile.plugins[-1]:
+            raise ValueError(f"{target} is not the audited target of this admission")
+        return list(profile.plugins)
+    if target not in profile.masters:
+        raise ValueError(f"plugin not in this profile's load order: {target}")
+    needed = {name for name in profile.plugins if name.lower() in {c.lower() for c in CORE}}
+    pending = [target]
+    while pending:
+        name = pending.pop()
+        needed.add(name)
+        pending.extend(parent for parent in profile.masters[name] if parent not in needed)
+    return [name for name in profile.plugins if name in needed and name != target] + [target]
+
+
 def check(bridge, profile, target, max_errors=500, timeout=None, gate=None):
     """Run ``-CheckForErrors`` against ``target`` (Fase 3).
 
@@ -340,9 +363,9 @@ def check(bridge, profile, target, max_errors=500, timeout=None, gate=None):
         labgate.check_product(cfg)
         timeout = cfg.bound_timeout(timeout)
         bridge.acquire_data(mutex, timeout)
-        session = bridge._prepare(profile)
+        selected = _closure_for(profile, target)
+        session = bridge._prepare(profile, selected)
         with (gate or labgate.transaction)(cfg, profile, session / "integrity") as tx:
-            selected = profile.plugins
             log = session / "run.log"
             if log.exists():
                 raise RuntimeError("Native log must be a fresh path")

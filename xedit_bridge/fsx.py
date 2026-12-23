@@ -2,6 +2,9 @@
 
 import hashlib
 import json
+import os
+import stat
+import uuid
 from pathlib import Path
 
 
@@ -16,6 +19,19 @@ def write(path: Path, value) -> None:
     with path.open("x", encoding="utf-8") as output:
         json.dump(value, output, indent=2, ensure_ascii=False)
         output.write("\n")
+
+
+def replace(path: Path, value) -> None:
+    """Reescritura atómica: un corte deja el archivo anterior o el nuevo, nunca uno a medias."""
+    path = Path(path)
+    physical(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        write(temporary, value)
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def sha(path: Path) -> str:
@@ -38,6 +54,23 @@ def physical(path: Path) -> None:
         # reparse points to reject.
         if getattr(state, "st_file_attributes", 0) & 0x400:
             raise IntegrityChanged(f"Reparse point: {part}")
+
+
+def remove_tree(folder: Path) -> None:
+    """Borrar una carpeta de trabajo propia, incluidas sus copias de solo lectura."""
+    physical(folder)
+    if not folder.exists():
+        return
+    for item in folder.iterdir():
+        physical(item)
+        if item.is_symlink():
+            item.unlink()
+        elif item.is_dir():
+            remove_tree(item)
+        else:
+            item.chmod(stat.S_IWRITE | stat.S_IREAD)
+            item.unlink()
+    folder.rmdir()
 
 
 def signature(path: Path) -> list[int]:

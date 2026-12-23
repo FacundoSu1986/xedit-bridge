@@ -7,9 +7,11 @@ import re
 import tempfile
 import threading
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+from tests.fixtures import plugin
 from xedit_bridge import config, labgate, pascal, proposal, runner
 from xedit_bridge import patch as patch_mod
 from xedit_bridge.cli import build_parser
@@ -18,7 +20,7 @@ from xedit_bridge.runner import RunResult
 
 DAMAGE = "DATA - Game Data\\Damage"
 ORDER = ["Skyrim.esm", "Update.esm"]
-FAKE_ESP = b"FAKE-ESP-BYTES-v1"
+FAKE_ESP = plugin(["Skyrim.esm"])
 
 
 class Base(unittest.TestCase):
@@ -304,6 +306,42 @@ class FlujoComplejo(Base):
         self.assertEqual(patch_info["bytes"], len(FAKE_ESP))
         reports = list((self.cfg.work_dir / "patches").glob("*/report.json"))
         self.assertEqual(len(reports), 1, reports)
+        # La copia del orden de carga ocupa varios GB: no puede quedar en disco.
+        self.assertEqual(list((self.cfg.work_dir / "patches").glob("*/Data")), [])
+        # La salida puede ser un mod activo: tampoco quedan temporales a la vista.
+        self.assertEqual([p.name for p in published.parent.iterdir()], [patch_name])
+        # Con el parche al final del orden, la comprobación nativa conoce sus masters.
+        self.assertEqual(calls[1]["profile"].masters[patch_name], ["Skyrim.esm"])
+
+    def test_no_publica_un_nombre_sin_texto(self):
+        prop = self.make_proposal()
+        patch_name = f"XBProposal_{prop['proposal_id'][:8]}.esp"
+        data = self.verify_data(patch_name)
+        for tree in ("patch_tree", "orig_tree"):
+            data[tree].append(
+                {
+                    "p": "FULL - Name",
+                    "n": "FULL - Name",
+                    "v": "<Error: No strings file for lstring ID 0000ABCD>",
+                }
+            )
+        report, _, _ = self.run_export(prop, verify=data)
+        self.assertFalse(report["ok"])
+        self.assertIn("game text", " ".join(report["errors"]))
+        self.assertFalse((self.root / "salida" / patch_name).exists())
+
+    def test_conserva_los_textos_del_juego_en_el_staging(self):
+        prof = self.fake_snapshot()
+        folder = prof.data_path / "Strings"
+        folder.mkdir()
+        (folder / "skyrim_english.strings").write_bytes(b"\0" * 8)
+        text = labgate.capture(folder / "skyrim_english.strings")
+        prof = replace(prof, strings={"skyrim_english.strings": text})
+        staging = patch_mod.Staging(prof, self.cfg.work_dir / "patches" / "textos")
+        self.assertEqual(list(staging.profile().strings), ["skyrim_english.strings"])
+        self.assertTrue((staging.data / "Strings" / "skyrim_english.strings").is_file())
+        staging.discard()
+        self.assertFalse(staging.data.exists())
 
     def test_publicacion_falla_si_ya_existe(self):
         prop = self.make_proposal()
@@ -475,10 +513,9 @@ class StagingProfile(Base):
     def test_el_perfil_de_export_usa_el_staging_y_el_gate_lo_valida(self):
         prof = self.fake_snapshot()
         patch_root = self.cfg.work_dir / "patches" / "perfil-test"
-        entries = patch_mod._build_staging(prof, patch_root)
-        profile = patch_mod._profile_for(
-            patch_root / "Data", entries, list(ORDER), "Update.esm", "snap1"
-        )
+        staging = patch_mod.Staging(prof, patch_root)
+        profile = staging.profile()
+        self.assertEqual((profile.target, profile.snapshot_id), ("Update.esm", "snap1"))
         self.assertEqual(profile.data_path, patch_root / "Data")
         self.assertNotEqual(profile.data_path, prof.data_path)
         with patch("xedit_bridge.labgate.check_product"):
@@ -606,8 +643,7 @@ class CuerposPascal(unittest.TestCase):
             "fmCreate",
             "finally",
             "wbCopyElementToFile",
-            "ReportRequiredMasters",
-            "AddMasters",
+            "AddRequiredElementMasters(w, u, False, True)",
             "SortMasters",
             "AddMasterIfMissing",
             "SetElementEditValues",

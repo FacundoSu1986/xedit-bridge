@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests.fixtures import Mo2Fixture, plugin
-from xedit_bridge import admission, cli, config, labgate, locks, runner
+from xedit_bridge import admission, cli, config, labgate, locks, ops, runner
 
 
 @unittest.skipUnless(sys.platform == "win32", "Requiere mutex y atributos de Windows")
@@ -151,6 +151,77 @@ class Mantenimiento(unittest.TestCase):
         respuesta = self.consola("clean", "--keep-last", "0", "--apply")
         self.assertTrue(respuesta["skipped"])
         self.assertTrue((antigua / "run.log").is_file())
+
+    def capturar(self, seed):
+        self.mo.put_game("Prueba.esp", plugin(seed=seed))
+        return admission.admit_snapshot(self.mo.base, "P", self.cfg)["snapshot_id"]
+
+    def orden_mo2(self):
+        (self.mo.base / "profiles" / "P" / "plugins.txt").write_text(
+            "*Prueba.esp\r\n", encoding="utf-8"
+        )
+
+    def test_limpiar_snapshots_conserva_el_ultimo_y_la_vista_previa_no_borra(self):
+        self.orden_mo2()
+        viejos = [self.capturar(seed) for seed in (11, 12)]
+        ultimo = self.capturar(13)
+        carpeta = self.cfg.root / "snapshots"
+        vista = self.consola("clean", "--old-snapshots")
+        self.assertEqual(len(vista["candidates"]), 2)
+        self.assertTrue(all((carpeta / v).is_dir() for v in viejos))
+        self.consola("clean", "--old-snapshots", "--apply")
+        self.assertEqual([f.name for f in carpeta.iterdir()], [ultimo])
+        self.assertEqual(admission.snapshot_for(self.cfg).snapshot_id, ultimo)
+        with self.assertRaises(ValueError):
+            admission.snapshot_for(self.cfg, viejos[0])
+
+    def test_actualizar_el_snapshot_repite_el_origen_y_retira_los_viejos(self):
+        self.orden_mo2()
+        primero = self.capturar(21)
+        self.assertEqual(ops.Ops(self.cfg).refresh_snapshot().data["snapshot_id"], primero)
+        self.capturar(22)
+        self.mo.put_game("Prueba.esp", plugin(seed=23))
+        resultado = ops.Ops(self.cfg).refresh_snapshot()
+        self.assertTrue(resultado.ok, resultado.errors)
+        self.assertEqual(resultado.data["removed_snapshots"], [primero])
+        actual = admission.snapshot_for(self.cfg)
+        self.assertEqual((actual.data_path / "Prueba.esp").read_bytes(), plugin(seed=23))
+        labgate.check_admitted(self.cfg, actual)
+
+    def test_snapshot_con_textos_se_verifica_y_se_puede_borrar(self):
+        self.orden_mo2()
+        self.mo.put_game("Skyrim.esm", plugin(flags=0x81))
+        textos = self.mo.game / "Data" / "Strings"
+        textos.mkdir()
+        (textos / "Skyrim_English.STRINGS").write_bytes(b"texto")
+        primero = self.capturar(31)
+        perfil = admission.snapshot_for(self.cfg)
+        self.assertEqual(list(perfil.strings), ["skyrim_english.strings"])
+        labgate.check_admitted(self.cfg, perfil)
+        # Un cambio solo en los textos también exige una copia nueva.
+        (textos / "Skyrim_English.STRINGS").write_bytes(b"otro")
+        self.assertNotEqual(self.capturar(31), primero)
+        self.consola("clean", "--old-snapshots", "--apply")
+        self.assertFalse((self.cfg.root / "snapshots" / primero).exists())
+
+    def test_una_sesion_sobre_un_snapshot_se_limpia_con_su_propio_mutex(self):
+        self.orden_mo2()
+        self.capturar(41)
+        perfil = admission.snapshot_for(self.cfg)
+        sesion = runner.Bridge(self.cfg)._prepare(perfil)
+        self.consola("clean", "--keep-last", "0", "--apply")
+        self.assertFalse(sesion.exists())
+        self.assertTrue(perfil.data_path.is_dir())
+
+    def test_retira_la_copia_de_trabajo_de_una_exportacion_interrumpida(self):
+        resto = self.cfg.work_dir / "patches" / "0123456789abcdef" / "Data"
+        resto.mkdir(parents=True)
+        (resto / "Prueba.esp").write_bytes(plugin())
+        (resto / "Prueba.esp").chmod(0o444)
+        (resto.parent / "report.json").write_text("{}", encoding="utf-8")
+        self.consola("clean", "--apply")
+        self.assertFalse(resto.exists())
+        self.assertTrue((resto.parent / "report.json").is_file())
 
     def test_una_copia_vigente_alterada_impide_purgar_las_anteriores(self):
         (self.actual.data_path / "inesperado").write_bytes(b"cambio")

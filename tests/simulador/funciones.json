@@ -1,0 +1,248 @@
+{
+ "origen": "SSEEdit 4.1.5f: xejviScriptAdapter.pas, xejviScriptAdapterMisc.pas y xejviScriptHost.pas",
+ "constantes": {
+  "LowInteger": -2147483648,
+  "HighInteger": 2147483647,
+  "caOnlyOne": 1,
+  "caNoConflict": 2,
+  "caConflictBenign": 3,
+  "caOverride": 4,
+  "caConflict": 5,
+  "caConflictCritical": 6,
+  "ctIdenticalToMaster": 3,
+  "etSubRecordArray": 5,
+  "etArray": 7,
+  "dtArray": 16
+ },
+ "funciones": {
+  "Add": [
+   3
+  ],
+  "AddMasterIfMissing": [
+   2,
+   3
+  ],
+  "AddMasters": [
+   2
+  ],
+  "AddNewFileName": [
+   1,
+   2
+  ],
+  "AddRequiredElementMasters": [
+   3,
+   4
+  ],
+  "BuildRef": [
+   1
+  ],
+  "Check": [
+   1
+  ],
+  "CleanMasters": [
+   1
+  ],
+  "ConflictAllForMainRecord": [
+   1
+  ],
+  "ConflictThisForMainRecord": [
+   1
+  ],
+  "DataPath": [
+   0
+  ],
+  "DefType": [
+   1
+  ],
+  "DefTypeAsText": [
+   1
+  ],
+  "EditorID": [
+   1
+  ],
+  "ElementAssign": [
+   4
+  ],
+  "ElementByIndex": [
+   2
+  ],
+  "ElementByPath": [
+   2
+  ],
+  "ElementCount": [
+   1
+  ],
+  "ElementExists": [
+   2
+  ],
+  "ElementType": [
+   1
+  ],
+  "EnumValues": [
+   1
+  ],
+  "Equals": [
+   2
+  ],
+  "FileByIndex": [
+   1
+  ],
+  "FileByName": [
+   1
+  ],
+  "FileCount": [
+   0
+  ],
+  "FileFormIDtoLoadOrderFormID": [
+   2
+  ],
+  "FileWriteToStream": [
+   3
+  ],
+  "FlagValues": [
+   1
+  ],
+  "FormID": [
+   1
+  ],
+  "GetContainer": [
+   1
+  ],
+  "GetEditValue": [
+   1
+  ],
+  "GetElementEditValues": [
+   2
+  ],
+  "GetFile": [
+   1
+  ],
+  "GetFileName": [
+   1
+  ],
+  "GetIsDeleted": [
+   1
+  ],
+  "GetIsESL": [
+   1
+  ],
+  "GetIsESM": [
+   1
+  ],
+  "GetLoadOrder": [
+   1
+  ],
+  "GetLoadOrderFormID": [
+   1
+  ],
+  "GroupBySignature": [
+   2
+  ],
+  "GroupLabel": [
+   1
+  ],
+  "HasMaster": [
+   2
+  ],
+  "IsWinningOverride": [
+   1
+  ],
+  "LinksTo": [
+   1
+  ],
+  "MasterByIndex": [
+   2
+  ],
+  "MasterCount": [
+   1
+  ],
+  "MasterOrSelf": [
+   1
+  ],
+  "Name": [
+   1
+  ],
+  "OverrideByIndex": [
+   2
+  ],
+  "OverrideCount": [
+   1
+  ],
+  "RecordByEditorID": [
+   2
+  ],
+  "RecordByFormID": [
+   3
+  ],
+  "RecordCount": [
+   1
+  ],
+  "ReferencedByCount": [
+   1
+  ],
+  "ReferencedByIndex": [
+   2
+  ],
+  "Remove": [
+   1
+  ],
+  "RemoveElement": [
+   2
+  ],
+  "ReportRequiredMasters": [
+   4
+  ],
+  "ScriptsPath": [
+   0
+  ],
+  "SetEditValue": [
+   2
+  ],
+  "SetEditorID": [
+   2
+  ],
+  "SetElementEditValues": [
+   3
+  ],
+  "Signature": [
+   1
+  ],
+  "SortMasters": [
+   1
+  ],
+  "WinningOverride": [
+   1
+  ],
+  "wbAppName": [
+   0
+  ],
+  "wbCopyElementToFile": [
+   4
+  ],
+  "wbGameMasterEsm": [
+   0
+  ],
+  "wbGameName": [
+   0
+  ],
+  "wbVersionNumber": [
+   0
+  ]
+ },
+ "nativas": {
+  "IntToHex": 2,
+  "IntToStr": 1,
+  "SameText": 2,
+  "Trim": 1,
+  "LowerCase": 1,
+  "UpperCase": 1,
+  "Assigned": 1,
+  "Inc": 1,
+  "Pos": 2,
+  "Copy": 3,
+  "Length": 1,
+  "StrToInt64": 1,
+  "Dec": 1,
+  "Chr": 1
+ }
+}

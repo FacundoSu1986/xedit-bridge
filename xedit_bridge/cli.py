@@ -80,13 +80,29 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("signature")
     q.add_argument("--plugin")
     q.add_argument("--edid-like")
+    q.add_argument("--name-like", help="text inside the in-game name")
     q.add_argument("--limit", type=int, default=100)
+    q.add_argument("--offset", type=int, default=0, help="next_offset of the previous page")
     q.add_argument("--field", action="append", default=[], help="element path to include")
 
     r = _sub(sub, "record", "dump a record element tree")
     r.add_argument("ident", help="FormID (hex) or EditorID")
     r.add_argument("--plugin")
     r.add_argument("--max-nodes", type=int, default=400)
+
+    co = _sub(sub, "contents", "summarize one plugin: masters and record types")
+    co.add_argument("plugin")
+
+    e = _sub(sub, "element", "show one element: value, options, flags and children")
+    e.add_argument("ident", help="Plugin.esp:000804, FormID (hex) or EditorID")
+    e.add_argument("path", nargs="?", help="element path as printed by 'record'")
+    e.add_argument("--plugin")
+    e.add_argument("--max-children", type=int, default=200)
+
+    rf = _sub(sub, "references", "list the records that use this one")
+    rf.add_argument("ident", help="Plugin.esp:000804, FormID (hex) or EditorID")
+    rf.add_argument("--plugin")
+    rf.add_argument("--limit", type=int, default=100)
 
     c = _sub(sub, "check", "run native CheckForErrors on an admitted plugin")
     c.add_argument("--plugin")
@@ -103,6 +119,8 @@ def build_parser() -> argparse.ArgumentParser:
     cs.add_argument("signature", help="4-char record signature, e.g. WEAP")
     cs.add_argument("--plugin")
     cs.add_argument("--limit", type=int, default=100)
+    cs.add_argument("--offset", type=int, default=0, help="next_offset of the previous page")
+    cs.add_argument("--real-only", action="store_true", help="only versions that really clash")
     cs.add_argument("--field", action="append", default=[], help="element path to include")
     cs.add_argument("--snapshot", help="snapshot id (default: last admission/snapshot)")
 
@@ -143,6 +161,24 @@ def build_parser() -> argparse.ArgumentParser:
     ex.add_argument("--name", help="patch file name (default: XBProposal_<id8>.esp)")
     ex.add_argument("--id", help="proposal id (default: most recent)")
 
+    en = _sub(sub, "enable-ai", "permitir que la IA cree parches nuevos en una carpeta")
+    en.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help="carpeta propia para los parches, por ejemplo <MO2>\\mods\\Parches IA",
+    )
+    _sub(sub, "disable-ai", "volver al modo de solo lectura")
+
+    pa = _sub(sub, "patch", "crear un parche nuevo a partir de un plan JSON")
+    pa.add_argument("plan", type=Path, help="archivo JSON (ver docs/PARCHES.md)")
+    pa.add_argument("--preview", action="store_true", help="verificar sin guardar el parche")
+    pa.add_argument("--replace", action="store_true", help="rehacer un parche creado acá")
+    pa.add_argument("--output", type=Path, help="carpeta (por defecto, la de enable-ai)")
+
+    rs = _sub(sub, "refresh-snapshot", "repetir la última captura del orden de carga")
+    rs.add_argument("--keep", type=int, default=2, help="snapshots que se conservan")
+
     admit_snap = sub.add_parser(
         "admit-snapshot",
         allow_abbrev=False,
@@ -154,6 +190,9 @@ def build_parser() -> argparse.ArgumentParser:
     snap_source.add_argument("--mo2", type=Path, help="Folder containing ModOrganizer.ini")
     snap_source.add_argument("--data", type=Path, help="Folder containing all plugins")
     admit_snap.add_argument("--profile", help="MO2 profile name")
+    admit_snap.add_argument(
+        "--language", help="idioma de los textos, p. ej. spanish (por defecto, el del juego)"
+    )
 
     setup = sub.add_parser(
         "setup", allow_abbrev=False, help="prepare a private working copy of SSEEdit 4.1.5f"
@@ -182,6 +221,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--unused-admissions",
         action="store_true",
         help="incluir versiones de plugins fuera del índice",
+    )
+    clean.add_argument(
+        "--old-snapshots",
+        action="store_true",
+        help="incluir todos los snapshots menos el último",
     )
     clean.add_argument("--apply", action="store_true", help="eliminar los elementos seleccionados")
 
@@ -228,7 +272,7 @@ def _execute(args: argparse.Namespace) -> int:
     if args.cmd == "clean":
         from .maintenance import clean
 
-        report = clean(cfg, args.keep_last, args.unused_admissions, args.apply)
+        report = clean(cfg, args.keep_last, args.unused_admissions, args.apply, args.old_snapshots)
         print(json.dumps(safety.sanitize(report), indent=2))
         return 0 if report["ok"] else 1
 
@@ -236,7 +280,9 @@ def _execute(args: argparse.Namespace) -> int:
         from . import admission
 
         try:
-            result = admission.admit_snapshot(args.mo2, args.profile, cfg, data_dir=args.data)
+            result = admission.admit_snapshot(
+                args.mo2, args.profile, cfg, data_dir=args.data, language=args.language
+            )
         except (ValueError, OSError, RuntimeError, KeyError) as exc:
             result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
         print(json.dumps(safety.sanitize(result), indent=2))
@@ -255,7 +301,57 @@ def _execute(args: argparse.Namespace) -> int:
         print(json.dumps(safety.sanitize(report), indent=2, ensure_ascii=False))
         return 0 if report.get("ok") else 1
 
+    if args.cmd in ("enable-ai", "disable-ai"):
+        from . import authoring
+
+        if args.cmd == "enable-ai":
+            permission = authoring.enable(cfg, args.output.absolute())
+        else:
+            permission = authoring.disable(cfg)
+        permission["next"] = "Reiniciá el cliente de IA para que vea el cambio."
+        print(json.dumps(safety.sanitize(permission), indent=2, ensure_ascii=False))
+        return 0
+
     ops = Ops(cfg)
+    if args.cmd == "patch":
+        plan = json.loads(args.plan.read_text(encoding="utf-8-sig"))
+        patched = ops.patch(
+            plan,
+            preview=args.preview,
+            replace=args.replace,
+            timeout=args.timeout,
+            output=args.output.absolute() if args.output else None,
+            progress=lambda stage: print(f"[{stage}]", file=sys.stderr),
+        )
+        print(json.dumps(safety.sanitize(patched.data), indent=2, ensure_ascii=False))
+        return 0 if patched.ok else 1
+    if args.cmd == "refresh-snapshot":
+        return _emit(ops.refresh_snapshot(args.keep), args.json)
+    if args.cmd == "contents":
+        return _emit(ops.contents(args.plugin, args.profile, args.timeout), args.json)
+    if args.cmd == "element":
+        return _emit(
+            ops.element(
+                args.ident,
+                path=args.path,
+                plugin=args.plugin,
+                max_children=args.max_children,
+                profile=args.profile,
+                timeout=args.timeout,
+            ),
+            args.json,
+        )
+    if args.cmd == "references":
+        return _emit(
+            ops.references(
+                args.ident,
+                plugin=args.plugin,
+                limit=args.limit,
+                profile=args.profile,
+                timeout=args.timeout,
+            ),
+            args.json,
+        )
     if args.cmd == "status":
         print(json.dumps(safety.sanitize(cfg.status()), indent=2))
         return 0
@@ -271,7 +367,9 @@ def _execute(args: argparse.Namespace) -> int:
                 args.signature,
                 plugin=args.plugin,
                 edid_contains=args.edid_like,
+                name_contains=args.name_like,
                 limit=args.limit,
+                offset=args.offset,
                 fields=fields,
                 profile=args.profile,
                 timeout=args.timeout,
@@ -320,6 +418,8 @@ def _execute(args: argparse.Namespace) -> int:
                 args.signature,
                 plugin=args.plugin,
                 limit=args.limit,
+                offset=args.offset,
+                real_only=args.real_only,
                 fields=fields,
                 profile=args.profile,
                 snapshot_id=args.snapshot,

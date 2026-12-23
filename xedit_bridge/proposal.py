@@ -26,6 +26,8 @@ ALLOWED_PATHS = {
 }
 ALLOWED_SIGNATURES = {"WEAP"}
 MAX_CHOICES = len(ALLOWED_PATHS)
+#: Versión del contenido que cubre el hash. Una propuesta de otra versión se vuelve a crear.
+FORMAT = 2
 _ID_RE = re.compile(r"[0-9a-f]{16}")
 
 
@@ -81,16 +83,20 @@ def _numeric_equal(a: str, b: str) -> bool:
 
 
 def _core(proposal: dict[str, Any]) -> dict[str, Any]:
-    """Stable subset of a proposal that its hash covers."""
+    """Everything a person reads before approving, and everything export relies on.
+
+    Only the approval state and the timestamps stay out: they change without
+    changing the decision.
+    """
     return {
+        "format": FORMAT,
         "snapshot_id": proposal.get("snapshot_id"),
-        "signature": proposal["record"]["signature"],
-        "formid": proposal["record"]["formid"],
-        "ident": proposal["record"]["ident"],
-        "decisions": sorted(
-            ({"path": d["path"], "chosen_value": d["chosen_value"]} for d in proposal["decisions"]),
-            key=lambda d: d["path"].lower(),
-        ),
+        "record": proposal["record"],
+        "decisions": sorted(proposal["decisions"], key=lambda d: d["path"].lower()),
+        "changes": proposal.get("changes"),
+        "empty_patch": proposal.get("empty_patch"),
+        "dependencies": proposal.get("dependencies"),
+        "load_order": proposal.get("load_order"),
     }
 
 
@@ -155,6 +161,7 @@ def build(ident: str, conflict: dict[str, Any], choices: list[dict[str, str]]) -
         "winner_file": str(winner.get("file", "")),
     }
     proposal: dict[str, Any] = {
+        "format": FORMAT,
         "status": "draft",
         "snapshot_id": conflict.get("snapshot_id"),
         "record": record,
@@ -202,9 +209,7 @@ def save(cfg, proposal: dict[str, Any], force: bool = False) -> Path:
             if key in existing:
                 proposal[key] = existing[key]
         return path
-    with path.open("w", encoding="utf-8") as output:
-        json.dump(proposal, output, indent=2, ensure_ascii=False)
-        output.write("\n")
+    fsx.replace(path, proposal)
     return path
 
 
@@ -230,6 +235,10 @@ def load(cfg, proposal_id: str | None = None) -> dict[str, Any]:
     required = {"proposal_id", "hash", "record", "decisions"}
     if not isinstance(proposal, dict) or not required.issubset(proposal):
         raise ValueError(f"malformed proposal file: {path.name}")
+    if proposal.get("format") != FORMAT:
+        raise ValueError(
+            f"proposal {path.stem} was created by another version; run 'bridge.py propose' again"
+        )
     return proposal
 
 

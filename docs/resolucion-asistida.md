@@ -4,7 +4,9 @@
 
 El usuario elige qué valores conservar en un registro que varios plugins modifican. El bridge muestra el efecto esperado de cada elección, crea un ESP separado y comprueba los valores que realmente ganan al recargarlo.
 
-> **Estado (1.3.0):** las etapas 1, 2 y 3 están **implementadas** — captura de snapshot (`run_admit.py --snapshot`, `bridge.py admit-snapshot`), inspector de conflictos (`bridge.py conflict` / `conflicts` / `snapshot`, tools MCP `xedit_conflict`, `xedit_conflicts`, `xedit_snapshot`) y propuestas de decisiones (`bridge.py propose` / `proposal --approve`, tool MCP `xedit_proposal` en modo lectura). Las etapas 4 y 5 (exportación del ESP y aceptación) siguen pendientes. El bridge continúa siendo de solo lectura.
+> **Estado (1.6.0):** las cinco etapas están implementadas. La versión 1.6 agrega un camino más amplio, los [planes de parche](PARCHES.md), que cubre cualquier tipo de registro y se puede usar por MCP con permiso expreso (`enable-ai`). Este documento conserva el diseño original del circuito con aprobación.
+>
+> **Estado en 1.3.0:** las etapas 1, 2 y 3 estaban **implementadas** — captura de snapshot (`run_admit.py --snapshot`, `bridge.py admit-snapshot`), inspector de conflictos (`bridge.py conflict` / `conflicts` / `snapshot`, tools MCP `xedit_conflict`, `xedit_conflicts`, `xedit_snapshot`) y propuestas de decisiones (`bridge.py propose` / `proposal --approve`, tool MCP `xedit_proposal` en modo lectura). Las etapas 4 y 5 (exportación del ESP y aceptación) seguían pendientes.
 
 ## Ejemplo que define la primera entrega
 

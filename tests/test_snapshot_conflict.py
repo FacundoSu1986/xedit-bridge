@@ -72,11 +72,42 @@ class LoadOrder(unittest.TestCase):
         self.assertLess(order.index("Base.esm"), order.index("B.esp"))
         self.assertEqual(order[-2:], ["A.esp", "B.esp"])
 
-    def test_master_despues_del_dependiente_bloquea(self):
+    def test_un_esm_carga_primero_aunque_este_despues_en_la_lista(self):
+        # El motor agrupa: oficiales, ESM/ESL y recién después los ESP.
         self.mo2.put_game("Base.esm", plugin(["Skyrim.esm"]))
-        self.mo2.put_game("A.esp", plugin(["Base.esm"]))
+        self.mo2.put_game("Marcado.esp", plugin(["Skyrim.esm"], flags=1))
+        self.mo2.put_game("A.esp", plugin(["Base.esm", "Marcado.esp"]))
         (self.mo2.base / "profiles" / "P" / "plugins.txt").write_text(
-            "\r\n".join([f"*{n}" for n in admission.CORE] + ["*A.esp", "*Base.esm"]) + "\r\n",
+            "\r\n".join(["*A.esp", "*Base.esm", "*Marcado.esp"]) + "\r\n", encoding="utf-8"
+        )
+        order = admission.validate_load_order(
+            self.table(),
+            admission.read_plugins_txt(admission.read_instance(self.mo2.base), "P"),
+        )
+        self.assertEqual(order, [*admission.CORE, "Base.esm", "Marcado.esp", "A.esp"])
+
+    def test_plugins_txt_en_ansi(self):
+        # MO2 guarda plugins.txt en la página de códigos del sistema, no en UTF-8.
+        self.mo2.put_game("Compañía.esp", plugin(["Skyrim.esm"]))
+        (self.mo2.base / "profiles" / "P" / "plugins.txt").write_bytes(
+            "*Compañía.esp\r\n".encode("cp1252")
+        )
+        listed = admission.read_plugins_txt(admission.read_instance(self.mo2.base), "P")
+        self.assertEqual(listed, ["Compañía.esp"])
+
+    def test_creation_club_carga_despues_de_los_oficiales(self):
+        self.mo2.put_game("ccBGSSSE001-Fish.esm", plugin(["Skyrim.esm"], flags=1))
+        self.mo2.put_game("Zeta.esm", plugin(["Skyrim.esm"], flags=1))
+        (self.mo2.game / "Skyrim.ccc").write_text("ccBGSSSE001-Fish.esm\r\nccFalta.esl\r\n")
+        cc = admission.creation_club(self.mo2.game)
+        order = admission.validate_load_order(self.table(), ["Zeta.esm"], cc)
+        self.assertEqual(order, [*admission.CORE, "ccBGSSSE001-Fish.esm", "Zeta.esm"])
+
+    def test_master_despues_del_dependiente_bloquea(self):
+        self.mo2.put_game("Base.esp", plugin(["Skyrim.esm"]))
+        self.mo2.put_game("A.esp", plugin(["Base.esp"]))
+        (self.mo2.base / "profiles" / "P" / "plugins.txt").write_text(
+            "\r\n".join([f"*{n}" for n in admission.CORE] + ["*A.esp", "*Base.esp"]) + "\r\n",
             encoding="utf-8",
         )
         with self.assertRaisesRegex(ValueError, "must load before"):
@@ -235,7 +266,7 @@ class OpsConflict(unittest.TestCase):
             patch.object(
                 self.api,
                 "_profile",
-                return_value=Mock(target="A.esp", snapshot_id=None, load_order=None),
+                return_value=Mock(target="A.esp", snapshot_id=None, load_order=["A.esp"]),
             ),
             patch.object(self.api.bridge, "run", return_value=fake) as run,
         ):

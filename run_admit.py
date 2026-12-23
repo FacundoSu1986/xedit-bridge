@@ -27,15 +27,25 @@ def main(argv=None) -> int:
         action="store_true",
         help="copy the whole effective load order as one snapshot (Fase 1)",
     )
+    parser.add_argument("--language", help="idioma de los textos, p. ej. spanish")
     args = parser.parse_args(argv)
     if not args.snapshot and not args.plugin:
         parser.error("--plugin is required unless --snapshot is used")
     try:
         cfg = config.load(args.config)
         if args.snapshot:
-            result = admission.admit_snapshot(args.mo2, args.profile, cfg, data_dir=args.data)
+            result = admission.admit_snapshot(
+                args.mo2, args.profile, cfg, data_dir=args.data, language=args.language
+            )
         else:
-            result = admission.admit(args.mo2, args.profile, args.plugin, cfg, data_dir=args.data)
+            result = admission.admit(
+                args.mo2,
+                args.profile,
+                args.plugin,
+                cfg,
+                data_dir=args.data,
+                language=args.language,
+            )
     except (ValueError, OSError, RuntimeError, KeyError) as exc:
         result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
     print(json.dumps(result, ensure_ascii=True))

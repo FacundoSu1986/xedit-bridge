@@ -10,6 +10,10 @@ Two hard rules learned from the interpreter:
 * it reads the script file as ANSI (CP1252), so any non-ASCII byte written to
   the ``.pas`` is silently mangled. Every user string is therefore emitted as
   pure ASCII using ``#NNN`` char literals (see :func:`pliteral`).
+
+Another one learned from the engine: ``GetElementEditValues`` returns ``''`` for a
+path that does not exist, exactly like for an empty value. Every read therefore
+reports missing paths separately (``absent``), so a typo is never shown as data.
 """
 
 from __future__ import annotations
@@ -23,8 +27,6 @@ const
 
   XB_RUN_ID = @RUNID@;
 
-  XB_UP = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-  XB_LO = 'abcdefghijklmnopqrstuvwxyz';
   XB_HEXDIGITS = '0123456789ABCDEF';
 
 var
@@ -48,65 +50,24 @@ begin
 end;
 
 function XB_Lower(const s: string): string;
-var
-  i, p: Integer;
-  c, r: string;
 begin
-  r := '';
-  for i := 1 to Length(s) do begin
-    c := Copy(s, i, 1);
-    p := Pos(c, XB_UP);
-    if p > 0 then
-      r := r + Copy(XB_LO, p, 1)
-    else
-      r := r + c;
-  end;
-  Result := r;
+  Result := LowerCase(s);
 end;
 
 function XB_Upper(const s: string): string;
-var
-  i, p: Integer;
-  c, r: string;
 begin
-  r := '';
-  for i := 1 to Length(s) do begin
-    c := Copy(s, i, 1);
-    p := Pos(c, XB_LO);
-    if p > 0 then
-      r := r + Copy(XB_UP, p, 1)
-    else
-      r := r + c;
-  end;
-  Result := r;
+  Result := UpperCase(s);
 end;
 
 function XB_Same(const a, b: string): Boolean;
 begin
-  Result := XB_Lower(a) = XB_Lower(b);
+  Result := SameText(a, b);
 end;
 
+{ Un FormID ligero (FE......) no entra en un Integer: siempre se opera en 64 bits. }
 function XB_Hex(const s: string): Cardinal;
-var
-  i, p: Integer;
-  t, c: string;
 begin
-  Result := 0;
-  t := XB_Upper(s);
-  if Copy(t, 1, 1) = '$' then
-    t := Copy(t, 2, Length(t) - 1);
-  if Copy(t, 1, 2) = '0X' then
-    t := Copy(t, 3, Length(t) - 2);
-  for i := 1 to Length(t) do begin
-    c := Copy(t, i, 1);
-    p := Pos(c, XB_HEXDIGITS);
-    if p = 0 then begin
-      Result := 0;
-      Exit;
-    end;
-    Result := Result * 16;
-    Result := Result + (p - 1);
-  end;
+  Result := StrToInt64('$' + XB_HexBody(s));
 end;
 
 function XB_File(const name: string): IInterface;
@@ -169,34 +130,134 @@ begin
   end;
 end;
 
-{ Record DEFINED by aFile, from its file-local id (the 6 digits of
-  plugin:000804).
+{ FormID en la numeracion propia de un archivo: posicion del master (o la cantidad
+  de masters, para sus registros propios) seguida del numero local. RecordByFormID
+  espera este valor y NO el FormID del orden de carga: con uno del orden de carga
+  devuelve otro registro que tenga el mismo numero local. }
+function XB_FileID(slot, lid: Cardinal): Cardinal;
+begin
+  Result := StrToInt64('$' + IntToHex(slot, 2) + IntToHex(lid, 6));
+end;
 
-  Inside a plugin the prefix of its own records is its master count, so the
-  file-space FormID is MasterCount * 2^24 + local. FileFormIDtoLoadOrderFormID
-  maps that to the load-order FormID (05xxxxxx, or FExxxxxx for light plugins),
-  so nothing here depends on the load-order index or on the ESL layout.
-  (Passing the bare local id would mean "master #0", i.e. Skyrim.esm: that was
-  the old mistake.) The record found is re-checked against the file and against
-  the file-space FormID, so an id that also exists in a lower plugin can never be
-  returned for aFile. }
+{ Record DEFINED by aFile, from its file-local id (the 6 digits of plugin:000804).
+  The record found is re-checked against the file and against its own FormID, so
+  a record of another plugin can never be returned for aFile. }
 function XB_ResolveLocal(aFile: IInterface; lid: Cardinal): IInterface;
 var
-  want, lo: Cardinal;
+  want: Cardinal;
   r: IInterface;
 begin
   Result := nil;
-  want := (MasterCount(aFile) * 16777216) + lid;
-  lo := FileFormIDtoLoadOrderFormID(aFile, want);
-  r := RecordByFormID(aFile, lo, True);
+  want := XB_FileID(MasterCount(aFile), lid);
+  r := RecordByFormID(aFile, want, True);
   if Assigned(r) then
     if XB_Same(GetFileName(GetFile(r)), GetFileName(aFile)) and (FormID(r) = want) then
       Result := r;
 end;
 
+{ Registro inyectado: usa un numero de 'owner' pero lo define otro plugin. }
+function XB_Injected(owner: IInterface; lid: Cardinal): IInterface;
+var
+  i, k: Integer;
+  f, r: IInterface;
+begin
+  Result := nil;
+  for i := 0 to FileCount - 1 do begin
+    f := FileByIndex(i);
+    for k := 0 to MasterCount(f) - 1 do
+      if not Assigned(Result) then
+        if XB_Same(GetFileName(MasterByIndex(f, k)), GetFileName(owner)) then begin
+          r := RecordByFormID(f, XB_FileID(k, lid), True);
+          if Assigned(r) then
+            Result := MasterOrSelf(r);
+        end;
+  end;
+end;
+
+{ Record from its 8-digit load-order FormID, whichever plugin defines it. }
+function XB_ByLoadID(const hex: string): IInterface;
+var
+  i: Integer;
+  t: string;
+  f: IInterface;
+  fid, lid, own: Cardinal;
+begin
+  Result := nil;
+  t := XB_HexBody(hex);
+  fid := XB_Hex(t);
+  if Copy(t, 1, 2) = 'FE' then
+    lid := XB_Hex(Copy(t, 6, 3))
+  else
+    lid := XB_Hex(Copy(t, 3, 6));
+  for i := 0 to FileCount - 1 do
+    if not Assigned(Result) then begin
+      f := FileByIndex(i);
+      own := 0;
+      try
+        own := FileFormIDtoLoadOrderFormID(f, XB_FileID(MasterCount(f), lid));
+      except
+        own := 0;
+      end;
+      if own = fid then begin
+        Result := XB_ResolveLocal(f, lid);
+        if not Assigned(Result) then
+          Result := XB_Injected(f, lid);
+      end;
+    end;
+end;
+
+{ Record from its EditorID in the whole load order. The engine only searches a
+  file and its masters, so every file is asked. Two different records with the
+  same EditorID are reported instead of picking one. }
+function XB_ByEditorID(const edid: string): IInterface;
+var
+  i: Integer;
+  r: IInterface;
+  found: string;
+begin
+  Result := nil;
+  found := '';
+  for i := 0 to FileCount - 1 do begin
+    r := RecordByEditorID(FileByIndex(i), edid);
+    if Assigned(r) then begin
+      r := MasterOrSelf(r);
+      if not Assigned(Result) then begin
+        Result := r;
+        found := GetFileName(GetFile(r)) + ' ' + IntToHex(GetLoadOrderFormID(r), 8);
+      end else if GetLoadOrderFormID(r) <> GetLoadOrderFormID(Result) then begin
+        XB_Fail('editor id ' + edid + ' is used by more than one record: ' + found + ' and ' +
+          GetFileName(GetFile(r)) + ' ' + IntToHex(GetLoadOrderFormID(r), 8) +
+          '. Use Plugin.esp:FormID');
+        Result := nil;
+        Exit;
+      end;
+    end;
+  end;
+  if not Assigned(Result) then
+    XB_Fail('editor id not found: ' + edid);
+end;
+
+{ Winning version of a record named without a plugin. }
+function XB_Winner(const kind, value: string): IInterface;
+begin
+  Result := nil;
+  if kind = 'edid' then
+    Result := XB_ByEditorID(value)
+  else if Length(XB_HexBody(value)) <> 8 then
+    XB_Fail('local FormID ' + value + ' needs its plugin: Plugin.esp:' + value)
+  else begin
+    Result := XB_ByLoadID(value);
+    if not Assigned(Result) then
+      XB_Fail('record not found: ' + value);
+  end;
+  if Assigned(Result) then
+    Result := WinningOverride(Result);
+end;
+
 { Resolve a FormID literal to a record for aFile.
 
-    1-6 digits  file-local id: a record DEFINED by aFile (000804, 0x804, $804)
+    1-6 digits  file-local id: a record DEFINED by aFile (000804, 0x804, $804),
+                or, read-only, one injected into aFile's range by another plugin
     8 digits    absolute load-order FormID (05000804, $FE000800); when the record
                 lives in another plugin, aFile's override of it is returned
     7 digits    rejected (ambiguous)
@@ -225,13 +286,15 @@ begin
   fid := XB_Hex(hex);
   if digits < 7 then begin
     r := XB_ResolveLocal(aFile, fid);
+    if (not Assigned(r)) and not strict then
+      r := XB_Injected(aFile, fid);
     if not Assigned(r) then
       XB_Fail('record not found in ' + want + ': local id ' + hex)
     else
       Result := r;
     Exit;
   end;
-  r := RecordByFormID(aFile, fid, True);
+  r := XB_ByLoadID(hex);
   if not Assigned(r) then begin
     XB_Fail('record not found: ' + hex);
     Exit;
@@ -284,20 +347,50 @@ begin
   end;
 end;
 
-procedure XB_Dump(e: IInterface; arr: TJsonArray; var count: Integer; maxn: Integer);
+{ Una lista de entradas del mismo tipo: keywords, ingredientes, condiciones... }
+function XB_IsList(e: IInterface): Boolean;
+var
+  t: Integer;
+begin
+  t := ElementType(e);
+  Result := (t = etSubRecordArray) or (t = etArray) or (DefType(e) = dtArray);
+end;
+
+{ Segmento de ruta que ElementByPath vuelve a resolver al mismo elemento. En una lista
+  el nombre siempre daria la primera entrada, asi que se usa la posicion. }
+function XB_Seg(parent, c: IInterface; i: Integer; isList: Boolean): string;
+var
+  s: string;
+begin
+  Result := '[' + IntToStr(i) + ']';
+  if isList then
+    Exit;
+  s := '';
+  try
+    s := Name(c);
+  except
+    s := '';
+  end;
+  if (s <> '') and (Pos('\', s) = 0) and (Copy(s, 1, 1) <> '[') then
+    if Equals(ElementByPath(parent, s), c) then
+      Result := s;
+end;
+
+{ 'p' is the path relative to the record: it can be used as is in 'fields' or edits. }
+procedure XB_Dump(e: IInterface; const rel: string; arr: TJsonArray; var count: Integer; maxn: Integer);
 var
   i: Integer;
   it: TJsonObject;
   c: IInterface;
-  v: string;
+  v, seg: string;
+  isList: Boolean;
 begin
-  if count >= maxn then Exit;
-  it := arr.AddObject;
-  try
-    it.S['p'] := Path(e);
-  except
-    it.S['p'] := '';
+  if count >= maxn then begin
+    XB_R.B['tree_truncated'] := True;
+    Exit;
   end;
+  it := arr.AddObject;
+  it.S['p'] := rel;
   try
     it.S['n'] := Name(e);
   except
@@ -310,70 +403,58 @@ begin
   end;
   it.S['v'] := v;
   Inc(count);
-  if ElementCount(e) > 0 then
-    for i := 0 to ElementCount(e) - 1 do begin
-      c := ElementByIndex(e, i);
-      if Assigned(c) then XB_Dump(c, arr, count, maxn);
-    end;
-end;
-
-{ Walks a signature group, descending into block/sub-block groups (interior
-  cells live two levels down). 'fields' is a |-separated list of element paths
-  that become keys of each emitted object. 'filter' is a lower-case substring
-  matched against the EditorID. }
-procedure XB_WalkGroup(aGroup: IInterface; const sig, filter, fields: string;
-  arr: TJsonArray; var n: Integer; limit: Integer);
-var
-  i, p: Integer;
-  r: IInterface;
-  it: TJsonObject;
-  s, rest, path: string;
-begin
-  if not Assigned(aGroup) then Exit;
-  for i := 0 to ElementCount(aGroup) - 1 do begin
-    if n < limit then begin
-      r := ElementByIndex(aGroup, i);
-      if Assigned(r) then begin
-        s := '';
-        try
-          s := Signature(r);
-        except
-          s := '';
-        end;
-        if s = sig then begin
-          if (Length(filter) = 0) or (Pos(filter, XB_Lower(EditorID(r))) > 0) then begin
-            it := arr.AddObject;
-            it.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
-            it.S['sig'] := s;
-            it.S['edid'] := EditorID(r);
-            it.S['file'] := GetFileName(GetFile(r));
-            rest := fields;
-            while Length(rest) > 0 do begin
-              p := Pos('|', rest);
-              if p > 0 then begin
-                path := Copy(rest, 1, p - 1);
-                rest := Copy(rest, p + 1, Length(rest) - p);
-              end else begin
-                path := rest;
-                rest := '';
-              end;
-              if Length(path) > 0 then
-                it.S[path] := GetElementEditValues(r, path);
-            end;
-            Inc(n);
-          end;
-        end else begin
-          if s = 'GRUP' then
-            XB_WalkGroup(r, sig, filter, fields, arr, n, limit);
-        end;
-      end;
+  isList := XB_IsList(e);
+  for i := 0 to ElementCount(e) - 1 do begin
+    c := ElementByIndex(e, i);
+    if Assigned(c) then begin
+      seg := XB_Seg(e, c, i, isList);
+      if rel <> '' then
+        seg := rel + '\' + seg;
+      XB_Dump(c, seg, arr, count, maxn);
     end;
   end;
 end;
 
+procedure XB_DumpAll(e: IInterface; arr: TJsonArray; maxn: Integer);
+var
+  n: Integer;
+begin
+  n := 0;
+  XB_Dump(e, '', arr, n, maxn);
+end;
+
+function XB_Edid(e: IInterface): string;
+begin
+  Result := '';
+  try
+    Result := EditorID(e);
+  except
+    Result := '';
+  end;
+end;
+
+{ Conflict level of the whole record, as xEdit colours it. }
+function XB_Level(e: IInterface): string;
+var
+  n: Integer;
+begin
+  Result := 'unknown';
+  try
+    n := ConflictAllForMainRecord(e);
+    if n = caOnlyOne then Result := 'only_one';
+    if n = caNoConflict then Result := 'identical';
+    if n = caConflictBenign then Result := 'benign';
+    if n = caOverride then Result := 'override';
+    if n = caConflict then Result := 'conflict';
+    if n = caConflictCritical then Result := 'critical';
+  except
+    Result := 'unknown';
+  end;
+end;
+
 { Fill obj with the values of 'fields' (|-separated element paths) read from e.
-  Missing/unreadable paths become ''. Keys are the paths themselves, so the
-  Python side can diff versions field by field. }
+  Keys are the paths themselves, so the Python side can diff versions field by
+  field. Paths that do not exist in this version are listed in obj.absent. }
 procedure XB_FillFields(e: IInterface; const fields: string; obj: TJsonObject);
 var
   p: Integer;
@@ -392,9 +473,77 @@ begin
     if Length(path) > 0 then begin
       try
         obj.S[path] := GetElementEditValues(e, path);
+        if obj.S[path] = '' then
+          if not ElementExists(e, path) then
+            obj.A['absent'].Add(path);
       except
         obj.S[path] := '';
+        obj.A['absent'].Add(path);
       end;
+    end;
+  end;
+end;
+
+function XB_Matches(e: IInterface; const filter, nameFilter: string): Boolean;
+begin
+  Result := True;
+  if filter <> '' then
+    Result := Pos(filter, XB_Lower(XB_Edid(e))) > 0;
+  if Result and (nameFilter <> '') then
+    Result := Pos(nameFilter, XB_Lower(GetElementEditValues(e, 'FULL'))) > 0;
+end;
+
+{ Walks a signature group, descending into block/sub-block groups (interior
+  cells live two levels down). 'filter' and 'nameFilter' are lower-case
+  substrings matched against the EditorID and the in-game name. With winners,
+  only the version of each record that wins in the load order is listed. }
+procedure XB_WalkGroup(aGroup: IInterface; const sig, filter, nameFilter, fields: string;
+  winners: Boolean; arr: TJsonArray; var skip, n: Integer; limit: Integer);
+var
+  i: Integer;
+  r: IInterface;
+  it: TJsonObject;
+  s: string;
+  take: Boolean;
+begin
+  if not Assigned(aGroup) then Exit;
+  for i := 0 to ElementCount(aGroup) - 1 do begin
+    if XB_R.B['truncated'] then Exit;
+    r := ElementByIndex(aGroup, i);
+    s := '';
+    if Assigned(r) then begin
+      try
+        s := Signature(r);
+      except
+        s := '';
+      end;
+    end;
+    if s = sig then begin
+      take := True;
+      if winners then
+        take := IsWinningOverride(r);
+      if take then
+        take := XB_Matches(r, filter, nameFilter);
+      if take then begin
+        if skip > 0 then
+          Dec(skip)
+        else if n >= limit then
+          XB_R.B['truncated'] := True
+        else begin
+          it := arr.AddObject;
+          it.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
+          it.S['sig'] := s;
+          it.S['edid'] := XB_Edid(r);
+          it.S['file'] := GetFileName(GetFile(r));
+          if GetIsDeleted(r) then
+            it.B['deleted'] := True;
+          XB_FillFields(r, fields, it);
+          Inc(n);
+        end;
+      end;
+    end else begin
+      if s = 'GRUP' then
+        XB_WalkGroup(r, sig, filter, nameFilter, fields, winners, arr, skip, n, limit);
     end;
   end;
 end;
@@ -410,61 +559,74 @@ begin
   it.S['file'] := GetFileName(GetFile(e));
   it.S['formid'] := IntToHex(GetLoadOrderFormID(e), 8);
   it.S['sig'] := Signature(e);
-  try
-    it.S['edid'] := EditorID(e);
-  except
-    it.S['edid'] := '';
-  end;
+  it.S['edid'] := XB_Edid(e);
   it.I['load_order'] := GetLoadOrder(GetFile(e));
   it.B['is_winner'] := isWinner;
   it.B['is_master'] := XB_Same(GetFileName(GetFile(MasterOrSelf(e))), GetFileName(GetFile(e)));
+  if GetIsDeleted(e) then
+    it.B['deleted'] := True;
   XB_FillFields(e, fields, it);
 end;
 
 { Walks a signature group and emits only records that have at least one
-  override (OverrideCount > 0). Used by the conflict scanner: the winner's
-  field values plus the chain size are enough to decide what to inspect. }
-procedure XB_WalkConflicts(aGroup: IInterface; const sig, fields: string;
-  arr: TJsonArray; var n: Integer; limit: Integer);
+  override (OverrideCount > 0). With winners, each record is listed once, by its
+  winning version. With realOnly, records whose versions do not actually clash
+  (identical copies, benign changes or a single override) are left out. }
+procedure XB_WalkConflicts(aGroup: IInterface; const sig, fields: string; winners, realOnly: Boolean;
+  arr: TJsonArray; var skip, n: Integer; limit: Integer);
 var
   i: Integer;
   r, m: IInterface;
-  s: string;
+  s, level: string;
   it: TJsonObject;
+  take: Boolean;
 begin
   if not Assigned(aGroup) then Exit;
   for i := 0 to ElementCount(aGroup) - 1 do begin
-    if n >= limit then Exit;
+    if XB_R.B['truncated'] then Exit;
     r := ElementByIndex(aGroup, i);
+    s := '';
     if Assigned(r) then begin
-      s := '';
       try
         s := Signature(r);
       except
         s := '';
       end;
-      if s = sig then begin
-        m := MasterOrSelf(r);
-        if OverrideCount(m) > 0 then begin
+    end;
+    if s = sig then begin
+      m := MasterOrSelf(r);
+      take := OverrideCount(m) > 0;
+      if take and winners then
+        take := IsWinningOverride(r);
+      if take then begin
+        level := XB_Level(r);
+        if realOnly then
+          take := (level = 'conflict') or (level = 'critical');
+      end;
+      if take then begin
+        if skip > 0 then
+          Dec(skip)
+        else if n >= limit then
+          XB_R.B['truncated'] := True
+        else begin
           it := arr.AddObject;
           it.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
           it.S['sig'] := s;
-          try
-            it.S['edid'] := EditorID(r);
-          except
-            it.S['edid'] := '';
-          end;
+          it.S['edid'] := XB_Edid(r);
           it.S['file'] := GetFileName(GetFile(r));
           it.S['master_file'] := GetFileName(GetFile(m));
+          it.S['winner_file'] := GetFileName(GetFile(WinningOverride(m)));
           it.I['override_count'] := OverrideCount(m);
           it.I['load_order'] := GetLoadOrder(GetFile(r));
+          it.S['level'] := level;
+          it.B['identical_to_master'] := ConflictThisForMainRecord(r) = ctIdenticalToMaster;
           XB_FillFields(r, fields, it);
           Inc(n);
         end;
-      end else begin
-        if s = 'GRUP' then
-          XB_WalkConflicts(r, sig, fields, arr, n, limit);
       end;
+    end else begin
+      if s = 'GRUP' then
+        XB_WalkConflicts(r, sig, fields, winners, realOnly, arr, skip, n, limit);
     end;
   end;
 end;
@@ -478,8 +640,8 @@ function Initialize: Integer;
 var
   f, r, g, c, t, el, w, u: IInterface;
   i, j, n: Integer;
-  arr: TJsonArray;
-  it: TJsonObject;
+  arr, recs, eds: TJsonArray;
+  it, pl: TJsonObject;
   sl: TStringList;
   fs: TFileStream;
   s, v: string;
@@ -528,9 +690,8 @@ def pliteral(value: str) -> str:
 
     The interpreter reads the script as CP1252, so raw UTF-8 bytes are mangled
     (``ñ`` became ``Ã±``). Anything outside printable ASCII is emitted as a
-    ``#NNN`` char literal, which the interpreter handles correctly. Characters
-    above U+00FF cannot be stored in the plugin encoding, so they are rejected
-    instead of silently corrupted.
+    ``#NNN`` char literal: the interpreter turns it into ``Chr(NNN)``, a UTF-16
+    unit, so characters above U+FFFF need their surrogate pair.
     """
     text = "" if value is None else str(value)
     parts: list[str] = []
@@ -546,13 +707,11 @@ def pliteral(value: str) -> str:
         if 32 <= code <= 126:
             buf.append("''" if ch == "'" else ch)
         else:
-            if code > 255:
-                raise ValueError(
-                    f"character U+{code:04X} ({ch!r}) cannot be stored in the "
-                    "plugin encoding (CP1252)"
-                )
             flush()
-            parts.append(f"#{code}")
+            units = [code]
+            if code > 0xFFFF:
+                units = [0xD800 + (code - 0x10000 >> 10), 0xDC00 + (code - 0x10000 & 0x3FF)]
+            parts += [f"#{unit}" for unit in units]
     flush()
     if not parts:
         return "''"
@@ -564,12 +723,18 @@ def _indent(text: str, spaces: int = 4) -> str:
     return "\n".join(pad + line if line.strip() else line for line in text.splitlines())
 
 
-def render(body: str, out_path: str, run_id: str) -> str:
-    """La plantilla de lectura solo permite emitir el informe de esta sesión."""
+def render(body: str, out_path: str, run_id: str, extra: str = "") -> str:
+    """La plantilla de lectura solo permite emitir el informe de esta sesión.
+
+    ``extra`` agrega funciones constantes al preludio (ver ``authoring_pas``).
+    """
     # La sustitución en una sola pasada evita interpretar texto del usuario como código.
     literales = {"@RUNID@": pliteral(run_id), "@OUT@": pliteral(out_path)}
     prelude = re.sub(r"@RUNID@|@OUT@", lambda m: literales[m.group()], PRELUDE)
-    partes = {"@BODY@": _indent(body.strip(), 4), "@PRELUDE@": prelude.strip()}
+    partes = {
+        "@BODY@": _indent(body.strip(), 4),
+        "@PRELUDE@": "\n\n".join([prelude.strip(), extra.strip()]).strip(),
+    }
     return re.sub(r"@BODY@|@PRELUDE@", lambda m: partes[m.group()], TEMPLATE)
 
 
@@ -608,6 +773,7 @@ def body_plugins() -> str:
       it.S['name'] := GetFileName(f);
       it.I['load_order'] := GetLoadOrder(f);
       it.B['esm'] := GetIsESM(f);
+      it.B['light'] := GetIsESL(f);
       it.I['records'] := RecordCount(f);
       it.I['masters'] := MasterCount(f);
       for j := 0 to MasterCount(f) - 1 do
@@ -616,24 +782,64 @@ def body_plugins() -> str:
     """
 
 
-def body_query(
-    signature: str,
-    plugin: str,
-    edid_contains: str | None = None,
-    limit: int = 100,
-    fields: Iterable[tuple[str, str]] | None = None,
-) -> str:
-    paths = [path for _key, path in (fields or [])]
-    field_spec = "|".join(paths)
-    filter_spec = (edid_contains or "").lower()
+def body_contents(plugin: str) -> str:
+    """What a plugin has: header, masters and how many records of each type."""
     return f"""
     f := XB_File({pliteral(plugin)});
     if Assigned(f) then begin
-      arr := XB_R.A['records'];
-      n := 0;
+      XB_R.S['name'] := GetFileName(f);
+      XB_R.B['esm'] := GetIsESM(f);
+      XB_R.B['light'] := GetIsESL(f);
+      XB_R.I['records'] := RecordCount(f);
+      c := ElementByIndex(f, 0);
+      XB_R.S['author'] := GetElementEditValues(c, 'CNAM - Author');
+      XB_R.S['description'] := GetElementEditValues(c, 'SNAM - Description');
+      arr := XB_R.A['master_list'];
+      for i := 0 to MasterCount(f) - 1 do
+        arr.Add(GetFileName(MasterByIndex(f, i)));
+      arr := XB_R.A['groups'];
+      for i := 1 to ElementCount(f) - 1 do begin
+        g := ElementByIndex(f, i);
+        n := GroupLabel(g);
+        s := '';
+        for j := 1 to 4 do begin
+          s := s + Chr(n mod 256);
+          n := n div 256;
+        end;
+        it := arr.AddObject;
+        it.S['signature'] := s;
+        {{ Cells and worldspaces are nested in blocks: their count is not direct. }}
+        n := 0;
+        for j := 0 to ElementCount(g) - 1 do
+          if Signature(ElementByIndex(g, j)) = s then
+            Inc(n);
+        if n > 0 then
+          it.I['records'] := n;
+      end;
+    end;
+    """
+
+
+def _each_file(plugin: str | None, call: str, signature: str) -> str:
+    """Recorrer un plugin pedido o, sin plugin, todo el orden de carga."""
+    if plugin is None:
+        return f"""
+    for i := 0 to FileCount - 1 do
+      if not XB_R.B['truncated'] then begin
+        g := GroupBySignature(FileByIndex(i), {pliteral(signature)});
+        if Assigned(g) then
+          {call};
+      end;
+    XB_R.S['scope'] := 'load_order';
+    XB_R.I['count'] := n;
+    """
+    return f"""
+    f := XB_File({pliteral(plugin)});
+    if Assigned(f) then begin
+      XB_R.S['scope'] := {pliteral(plugin)};
       g := GroupBySignature(f, {pliteral(signature)});
       if Assigned(g) then begin
-        XB_WalkGroup(g, {pliteral(signature)}, {pliteral(filter_spec)}, {pliteral(field_spec)}, arr, n, {int(limit)});
+        {call};
         XB_R.I['count'] := n;
       end else
         XB_Fail('no group ' + {pliteral(signature)} + ' in ' + {pliteral(plugin)});
@@ -641,35 +847,53 @@ def body_query(
     """
 
 
+def body_query(
+    signature: str,
+    plugin: str | None,
+    edid_contains: str | None = None,
+    limit: int = 100,
+    fields: Iterable[tuple[str, str]] | None = None,
+    name_contains: str | None = None,
+    offset: int = 0,
+) -> str:
+    field_spec = "|".join(path for _key, path in (fields or []))
+    call = (
+        f"XB_WalkGroup(g, {pliteral(signature)}, {pliteral((edid_contains or '').lower())}, "
+        f"{pliteral((name_contains or '').lower())}, {pliteral(field_spec)}, "
+        f"{plugin is None}, arr, j, n, {int(limit)})"
+    )
+    return f"""
+    arr := XB_R.A['records'];
+    j := {int(offset)};
+    n := 0;
+    XB_R.B['truncated'] := False;
+    {_each_file(plugin, call, signature).strip()}
+    """
+
+
 def body_record(
     ident: str,
     kind: str,
-    plugin: str,
+    plugin: str | None,
     max_nodes: int = 400,
+    version: str | None = None,
 ) -> str:
-    lookup = (
-        f"XB_RecAny(f, {pliteral(ident)})"
-        if kind == "formid"
-        else f"XB_RecByEdidAny(f, {pliteral(ident)})"
-    )
     return f"""
-    f := XB_File({pliteral(plugin)});
-    if Assigned(f) then begin
-      r := {lookup};
-      if Assigned(r) then begin
-        it := XB_R.A['record'].AddObject;
-        it.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
-        it.S['sig'] := Signature(r);
-        it.S['edid'] := EditorID(r);
-        it.S['file'] := GetFileName(GetFile(r));
-        it.S['requested_file'] := {pliteral(plugin)};
-        if not XB_Same(GetFileName(GetFile(r)), {pliteral(plugin)}) then
-          it.S['warning'] := 'record resolved in ' + GetFileName(GetFile(r)) +
-            ', not in ' + {pliteral(plugin)};
-        n := 0;
-        XB_Dump(r, it.A['tree'], n, {int(max_nodes)});
-        it.I['nodes'] := n;
-      end;
+    {_find(kind, ident, plugin, version)}
+    if Assigned(r) then begin
+      it := XB_R.A['record'].AddObject;
+      it.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
+      it.S['sig'] := Signature(r);
+      it.S['edid'] := EditorID(r);
+      it.S['file'] := GetFileName(GetFile(r));
+      s := {pliteral(version or plugin or "")};
+      it.S['requested_file'] := s;
+      if (s <> '') and not XB_Same(GetFileName(GetFile(r)), s) then
+        it.S['warning'] := 'record resolved in ' + GetFileName(GetFile(r)) + ', not in ' + s;
+      it.S['winner_file'] := GetFileName(GetFile(WinningOverride(MasterOrSelf(r))));
+      n := 0;
+      XB_Dump(r, '', it.A['tree'], n, {int(max_nodes)});
+      it.I['nodes'] := n;
     end;
     """
 
@@ -677,7 +901,7 @@ def body_record(
 def body_conflict(
     ident: str,
     kind: str,
-    plugin: str,
+    plugin: str | None,
     fields: Iterable[tuple[str, str]] | None = None,
     max_nodes: int = 400,
 ) -> str:
@@ -689,67 +913,197 @@ def body_conflict(
     """
     paths = [path for _key, path in (fields or [])]
     field_spec = "|".join(paths)
-    lookup = (
-        f"XB_RecAny(f, {pliteral(ident)})"
-        if kind == "formid"
-        else f"XB_RecByEdidAny(f, {pliteral(ident)})"
-    )
     return f"""
-    f := XB_File({pliteral(plugin)});
-    if Assigned(f) then begin
-      r := {lookup};
-      if Assigned(r) then begin
-        XB_R.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
-        XB_R.S['sig'] := Signature(r);
-        try
-          XB_R.S['edid'] := EditorID(r);
-        except
-          XB_R.S['edid'] := '';
-        end;
-        w := WinningOverride(MasterOrSelf(r));
-        XB_R.S['winner_file'] := GetFileName(GetFile(w));
-        XB_R.S['requested_file'] := {pliteral(plugin)};
-        XB_R.S['master_file'] := GetFileName(GetFile(MasterOrSelf(r)));
-        XB_R.I['override_count'] := OverrideCount(MasterOrSelf(r));
-        arr := XB_R.A['versions'];
-        if OverrideCount(MasterOrSelf(r)) = 0 then begin
-          XB_AddVersion(MasterOrSelf(r), {pliteral(field_spec)}, arr, True);
-        end else begin
-          XB_AddVersion(MasterOrSelf(r), {pliteral(field_spec)}, arr, False);
-          for i := 0 to OverrideCount(MasterOrSelf(r)) - 1 do begin
-            XB_AddVersion(OverrideByIndex(MasterOrSelf(r), i), {pliteral(field_spec)}, arr, i = OverrideCount(MasterOrSelf(r)) - 1);
-          end;
-        end;
-        XB_R.I['version_count'] := OverrideCount(MasterOrSelf(r)) + 1;
-        XB_R.B['has_conflict'] := OverrideCount(MasterOrSelf(r)) > 0;
-        n := 0;
-        XB_Dump(w, XB_R.A['winner_tree'], n, {int(max_nodes)});
-        XB_R.I['winner_nodes'] := n;
+    {_find(kind, ident, plugin)}
+    if Assigned(r) then begin
+      XB_R.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
+      XB_R.S['sig'] := Signature(r);
+      try
+        XB_R.S['edid'] := EditorID(r);
+      except
+        XB_R.S['edid'] := '';
       end;
+      w := WinningOverride(MasterOrSelf(r));
+      XB_R.S['winner_file'] := GetFileName(GetFile(w));
+      XB_R.S['requested_file'] := {pliteral(plugin or "")};
+      XB_R.S['master_file'] := GetFileName(GetFile(MasterOrSelf(r)));
+      XB_R.I['override_count'] := OverrideCount(MasterOrSelf(r));
+      arr := XB_R.A['versions'];
+      if OverrideCount(MasterOrSelf(r)) = 0 then begin
+        XB_AddVersion(MasterOrSelf(r), {pliteral(field_spec)}, arr, True);
+      end else begin
+        XB_AddVersion(MasterOrSelf(r), {pliteral(field_spec)}, arr, False);
+        for i := 0 to OverrideCount(MasterOrSelf(r)) - 1 do begin
+          XB_AddVersion(OverrideByIndex(MasterOrSelf(r), i), {pliteral(field_spec)}, arr, i = OverrideCount(MasterOrSelf(r)) - 1);
+        end;
+      end;
+      XB_R.I['version_count'] := OverrideCount(MasterOrSelf(r)) + 1;
+      XB_R.B['has_conflict'] := OverrideCount(MasterOrSelf(r)) > 0;
+      XB_R.S['level'] := XB_Level(w);
+      n := 0;
+      XB_Dump(w, '', XB_R.A['winner_tree'], n, {int(max_nodes)});
+      XB_R.I['winner_nodes'] := n;
     end;
     """
 
 
 def body_conflicts_scan(
     signature: str,
-    plugin: str,
+    plugin: str | None,
     limit: int = 100,
     fields: Iterable[tuple[str, str]] | None = None,
+    real_only: bool = False,
+    offset: int = 0,
 ) -> str:
-    """All records of ``signature`` that have at least one override."""
-    paths = [path for _key, path in (fields or [])]
-    field_spec = "|".join(paths)
+    """Records of ``signature`` that have at least one override.
+
+    Without a plugin the whole load order is scanned and each record is listed
+    once, by its winning version.
+    """
+    field_spec = "|".join(path for _key, path in (fields or []))
+    call = (
+        f"XB_WalkConflicts(g, {pliteral(signature)}, {pliteral(field_spec)}, "
+        f"{plugin is None}, {bool(real_only)}, arr, j, n, {int(limit)})"
+    )
     return f"""
+    arr := XB_R.A['conflicts'];
+    j := {int(offset)};
+    n := 0;
+    XB_R.B['truncated'] := False;
+    {_each_file(plugin, call, signature).strip()}
+    """
+
+
+def _lookup(kind: str, ident: str) -> str:
+    call = "XB_RecAny" if kind == "formid" else "XB_RecByEdidAny"
+    return f"{call}(f, {pliteral(ident)})"
+
+
+def _find(kind: str, ident: str, plugin: str | None, version: str | None = None) -> str:
+    """Dejar en ``r`` el registro pedido: el del plugin indicado o la versión ganadora.
+
+    ``version`` elige la copia de otro plugin: ``Skyrim.esm:012EB7`` tal como lo deja
+    ``Armas.esp``.
+    """
+    if plugin is None:
+        return f"r := XB_Winner({pliteral(kind)}, {pliteral(ident)});"
+    code = f"""r := nil;
     f := XB_File({pliteral(plugin)});
-    if Assigned(f) then begin
-      arr := XB_R.A['conflicts'];
-      n := 0;
-      g := GroupBySignature(f, {pliteral(signature)});
-      if Assigned(g) then begin
-        XB_WalkConflicts(g, {pliteral(signature)}, {pliteral(field_spec)}, arr, n, {int(limit)});
-        XB_R.I['count'] := n;
+    if Assigned(f) then
+      r := {_lookup(kind, ident)};"""
+    if version is None:
+        return code
+    return f"""{code}
+    if Assigned(r) then begin
+      f := XB_File({pliteral(version)});
+      if Assigned(f) then begin
+        r := XB_OverrideIn(f, r);
+        if not Assigned(r) then
+          XB_Fail({pliteral(version)} + ' does not change this record');
       end else
-        XB_Fail('no group ' + {pliteral(signature)} + ' in ' + {pliteral(plugin)});
+        r := nil;
+    end;"""
+
+
+def body_element(
+    ident: str,
+    kind: str,
+    plugin: str | None,
+    path: str,
+    max_children: int = 200,
+    version: str | None = None,
+) -> str:
+    """Describe one element: value, options it accepts, children and link target."""
+    return f"""
+    {_find(kind, ident, plugin, version)}
+    if Assigned(r) then begin
+      XB_R.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
+      XB_R.S['sig'] := Signature(r);
+      XB_R.S['edid'] := XB_Edid(r);
+      XB_R.S['file'] := GetFileName(GetFile(r));
+      XB_R.S['winner_file'] := GetFileName(GetFile(WinningOverride(MasterOrSelf(r))));
+      s := {pliteral(path)};
+      XB_R.S['path'] := s;
+      if s = '' then
+        el := r
+      else
+        el := ElementByPath(r, s);
+      XB_R.B['exists'] := Assigned(el);
+      if Assigned(el) then begin
+        XB_R.S['value'] := GetEditValue(el);
+        XB_R.S['type'] := DefTypeAsText(el);
+        XB_R.B['is_list'] := XB_IsList(el);
+        sl := TStringList.Create;
+        sl.Text := EnumValues(el);
+        for i := 0 to sl.Count - 1 do
+          if sl[i] <> '' then XB_R.A['options'].Add(sl[i]);
+        sl.Text := FlagValues(el);
+        v := GetEditValue(el);
+        for i := 0 to sl.Count - 1 do begin
+          XB_R.A['flags'].Add(sl[i]);
+          if Copy(v, i + 1, 1) = '1' then XB_R.A['flags_on'].Add(sl[i]);
+        end;
+        sl.Free;
+        t := LinksTo(el);
+        if Assigned(t) then begin
+          it := XB_R.O['links_to'];
+          it.S['formid'] := IntToHex(GetLoadOrderFormID(t), 8);
+          it.S['sig'] := Signature(t);
+          it.S['edid'] := XB_Edid(t);
+          it.S['file'] := GetFileName(GetFile(MasterOrSelf(t)));
+        end;
+        XB_R.I['child_count'] := ElementCount(el);
+        arr := XB_R.A['children'];
+        for i := 0 to ElementCount(el) - 1 do
+          if i < {int(max_children)} then begin
+            c := ElementByIndex(el, i);
+            it := arr.AddObject;
+            it.S['p'] := XB_Seg(el, c, i, XB_IsList(el));
+            if s <> '' then it.S['p'] := s + '\\' + it.S['p'];
+            it.S['v'] := GetEditValue(c);
+            it.I['children'] := ElementCount(c);
+          end;
+      end;
+    end;
+    """
+
+
+def body_references(ident: str, kind: str, plugin: str | None, limit: int = 100) -> str:
+    """Records that point to this one ("Referenced By" in xEdit).
+
+    The session starts without reference data; it is built here only for the
+    plugins that can hold such a reference: the defining file and its dependents.
+    """
+    return f"""
+    {_find(kind, ident, plugin)}
+    if Assigned(r) then begin
+      r := MasterOrSelf(r);
+      s := GetFileName(GetFile(r));
+      XB_R.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
+      XB_R.S['sig'] := Signature(r);
+      XB_R.S['edid'] := XB_Edid(r);
+      XB_R.S['master_file'] := s;
+      for i := 0 to FileCount - 1 do begin
+        g := FileByIndex(i);
+        if XB_Same(GetFileName(g), s) then
+          BuildRef(g)
+        else if HasMaster(g, s) then
+          BuildRef(g);
+      end;
+      n := ReferencedByCount(r);
+      XB_R.I['count'] := n;
+      XB_R.B['truncated'] := n > {int(limit)};
+      arr := XB_R.A['references'];
+      for i := 0 to n - 1 do
+        if i < {int(limit)} then begin
+          c := ReferencedByIndex(r, i);
+          it := arr.AddObject;
+          it.S['formid'] := IntToHex(GetLoadOrderFormID(c), 8);
+          it.S['sig'] := Signature(c);
+          it.S['edid'] := XB_Edid(c);
+          it.S['file'] := GetFileName(GetFile(c));
+          it.B['wins'] := IsWinningOverride(c);
+        end;
     end;
     """
 
@@ -764,6 +1118,7 @@ def body_load_order() -> str:
       it.S['name'] := GetFileName(f);
       it.I['load_order'] := GetLoadOrder(f);
       it.B['esm'] := GetIsESM(f);
+      it.B['light'] := GetIsESL(f);
       it.I['records'] := RecordCount(f);
       it.I['masters'] := MasterCount(f);
       for j := 0 to MasterCount(f) - 1 do
@@ -795,11 +1150,7 @@ def body_patch_create(
     modified flag, exactly SaveAs.pas with ``aReset=False``). The engine's own save prompt is never needed, so
     the caller can terminate the session without a modal dialog.
     """
-    lookup = (
-        f"XB_RecAny(f, {pliteral(lookup_value)})"
-        if lookup_kind == "formid"
-        else f"XB_RecByEdidAny(f, {pliteral(lookup_value)})"
-    )
+    lookup = _lookup(lookup_kind, lookup_value)
     sets = "\n".join(
         f"""      try
         SetElementEditValues(c, {pliteral(path)}, {pliteral(value)});
@@ -828,11 +1179,11 @@ def body_patch_create(
         w := WinningOverride(t);
         u := AddNewFileName({pliteral(patch_name)});
         if Assigned(u) then begin
+          AddMasterIfMissing(u, wbGameMasterEsm);
           AddMasterIfMissing(u, {pliteral(master_file)});
-          sl := TStringList.Create;
-          ReportRequiredMasters(w, sl, True, False);
-          AddMasters(u, sl);
-          sl.Free;
+          {{ Recorre todos los campos: un registro puede usar keywords, efectos o
+            texturas de plugins distintos de su master. }}
+          AddRequiredElementMasters(w, u, False, True);
           SortMasters(u);
           c := wbCopyElementToFile(w, u, False, True);
           if Assigned(c) then begin
@@ -880,11 +1231,7 @@ def body_patch_verify(
     can prove every untouched element kept its value. ``XB_Dump`` stops at
     ``max_nodes``; Python treats reaching the cap as "not verified".
     """
-    lookup = (
-        f"XB_RecAny(f, {pliteral(lookup_value)})"
-        if lookup_kind == "formid"
-        else f"XB_RecByEdidAny(f, {pliteral(lookup_value)})"
-    )
+    lookup = _lookup(lookup_kind, lookup_value)
     paths_spec = "|".join(path for path, _value in decisions)
     return f"""
     f := XB_File({pliteral(lookup_file)});
@@ -911,10 +1258,10 @@ def body_patch_verify(
           el := XB_OverrideIn(XB_File({pliteral(prev_winner_file)}), t);
           if Assigned(el) then begin
             n := 0;
-            XB_Dump(w, XB_R.A['patch_tree'], n, {int(max_nodes)});
+            XB_Dump(w, '', XB_R.A['patch_tree'], n, {int(max_nodes)});
             XB_R.I['patch_nodes'] := n;
             n := 0;
-            XB_Dump(el, XB_R.A['orig_tree'], n, {int(max_nodes)});
+            XB_Dump(el, '', XB_R.A['orig_tree'], n, {int(max_nodes)});
             XB_R.I['orig_nodes'] := n;
             XB_R.S['orig_file'] := {pliteral(prev_winner_file)};
           end else
