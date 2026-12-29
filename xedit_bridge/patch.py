@@ -227,6 +227,8 @@ def publish(source: Path, destination: Path, sha256: str, *, replace: bool = Fal
     try:
         with source.open("rb") as reader, temporary.open("xb") as writer:
             shutil.copyfileobj(reader, writer)
+            writer.flush()
+            os.fsync(writer.fileno())
         if fsx.sha(temporary) != sha256:
             raise labgate.IntegrityChanged("published bytes differ from the verified copy")
         if replace:

@@ -6,7 +6,10 @@ import ctypes
 import hashlib
 import os
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from ctypes import wintypes
+from pathlib import Path
 
 if sys.platform == "win32":
     _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -88,3 +91,29 @@ class ProcessMutex:
 
     def __exit__(self, *_exc: object) -> None:
         self.release()
+
+
+@contextmanager
+def exclusive(folder: Path) -> Iterator[None]:
+    """Sección crítica breve sobre una carpeta existente, también entre procesos.
+
+    La instalación usa el mismo mutex que la admisión. Los ensayos portátiles
+    toman el bloqueo sobre el propio directorio, sin dejar archivos en un mod.
+    """
+    if sys.platform == "win32":
+        mutex = ProcessMutex(name_for(folder))
+        if not mutex.acquire(ADMISSION_TIMEOUT):
+            raise TimeoutError("Instalación ocupada. Reintentá al terminar el trabajo.")
+        try:
+            yield
+        finally:
+            mutex.release()
+    else:
+        import fcntl
+
+        fd = os.open(folder, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(fd)

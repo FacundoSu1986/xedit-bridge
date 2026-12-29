@@ -163,6 +163,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     en = _sub(sub, "enable-ai", "permitir que la IA cree parches nuevos en una carpeta")
     en.add_argument(
+        "--allow-replace", action="store_true", help="permitir también rehacer los parches propios"
+    )
+    en.add_argument(
         "--output",
         type=Path,
         required=True,
@@ -305,7 +308,9 @@ def _execute(args: argparse.Namespace) -> int:
         from . import authoring
 
         if args.cmd == "enable-ai":
-            permission = authoring.enable(cfg, args.output.absolute())
+            permission = authoring.enable(
+                cfg, args.output.absolute(), allow_replace=args.allow_replace
+            )
         else:
             permission = authoring.disable(cfg)
         permission["next"] = "Reiniciá el cliente de IA para que vea el cambio."

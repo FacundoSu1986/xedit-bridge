@@ -29,6 +29,8 @@ def replace(path: Path, value) -> None:
     temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
     try:
         write(temporary, value)
+        with temporary.open("r+b") as handle:
+            os.fsync(handle.fileno())
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -52,7 +54,7 @@ def physical(path: Path) -> None:
             continue
         # st_file_attributes only exists on Windows; elsewhere there are no
         # reparse points to reject.
-        if getattr(state, "st_file_attributes", 0) & 0x400:
+        if stat.S_ISLNK(state.st_mode) or getattr(state, "st_file_attributes", 0) & 0x400:
             raise IntegrityChanged(f"Reparse point: {part}")
 
 

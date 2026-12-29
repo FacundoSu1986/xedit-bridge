@@ -249,7 +249,7 @@ class Creacion(unittest.TestCase):
         self.cfg = Config(self.raiz / "root", {})
         self.cfg.root.mkdir()
         self.salida = self.raiz / "salida"
-        authoring.enable(self.cfg, self.salida)
+        authoring.enable(self.cfg, self.salida, allow_replace=True)
         self.modelo = mundo()
 
     def crear(self, *registros, textos=True, **opciones):

@@ -18,19 +18,22 @@ import math
 import re
 from collections import Counter
 from collections.abc import Callable
-from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from . import admission, authoring_pas, fsx, labgate, native, ops
+from . import admission, authoring_pas, fsx, labgate, native, ops, publication
 from .config import Config, Profile
-from .patch import Staging, _finish, _normalize_value, _stage, lost_text, publish
+from .patch import Staging, _finish, _normalize_value, _stage, lost_text
 from .runner import Bridge, RunResult
 
-SETTINGS = "authoring.json"
-LEDGER = "authored.json"
+SETTINGS = publication.SETTINGS
+LEDGER = publication.LEDGER
+settings = publication.settings
+enable = publication.enable
+disable = publication.disable
+_ledger = publication.ledger
 
 MAX_RECORDS = 200
 MAX_EDITS = 2000
@@ -53,76 +56,6 @@ _PLUGIN_REF_RE = re.compile(r"(?i)[^\\/:*?\"<>|]+\.es[pml]:(?:0x)?[0-9a-f]{1,6}"
 _INDEX_RE = re.compile(r"\[\d+\]")
 #: Datos que el motor recalcula al escribir el archivo; no son contenido del mod.
 _BOOKKEEPING = ("version control info", "data size")
-
-
-# --------------------------------------------------------------------------- permiso local
-
-
-def settings(cfg: Config) -> dict[str, Any] | None:
-    """Permiso de escritura dado por la persona en esta instalación, o ``None``."""
-    path = cfg.root / SETTINGS
-    fsx.physical(path)
-    if not path.is_file():
-        return None
-    data = fsx.read(path)
-    if (
-        not isinstance(data, dict)
-        or data.get("format") != 1
-        or not isinstance(data.get("output"), str)
-        or not Path(data["output"]).is_absolute()
-    ):
-        raise ValueError("Permiso de escritura inválido. Ejecutá 'bridge.py enable-ai' otra vez.")
-    return data
-
-
-def _ledger(cfg: Config) -> dict[str, dict]:
-    path = cfg.root / LEDGER
-    fsx.physical(path)
-    data = fsx.read(path) if path.is_file() else {}
-    if not isinstance(data, dict):
-        raise ValueError(f"{LEDGER} inválido")
-    return data
-
-
-def _plugins_in(folder: Path) -> list[Path]:
-    return sorted(
-        p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in (".esp", ".esm", ".esl")
-    )
-
-
-def enable(cfg: Config, output: Path) -> dict[str, Any]:
-    """Permitir que el cliente MCP cree parches, solo dentro de ``output``."""
-    output = Path(output)
-    if not output.is_absolute():
-        raise ValueError("La carpeta de salida debe ser una ruta absoluta")
-    fsx.physical(output)
-    if output.resolve().is_relative_to(cfg.root.resolve()):
-        raise ValueError("La carpeta de salida no puede estar dentro de .bridge")
-    if output.is_dir():
-        plugins = _plugins_in(output)
-        if any(p.name.lower() == "skyrim.esm" for p in plugins):
-            raise ValueError(
-                "Esa es la carpeta Data del juego. Elegí una carpeta propia para los parches, "
-                "por ejemplo un mod nuevo de MO2: <MO2>\\mods\\Parches IA"
-            )
-        ledger = _ledger(cfg)
-        foreign = [p.name for p in plugins if p.name.lower() not in ledger]
-        if foreign:
-            raise ValueError(
-                "La carpeta de salida ya tiene plugins de otro origen ("
-                + ", ".join(foreign[:5])
-                + "). Elegí una carpeta vacía."
-            )
-    output.mkdir(parents=True, exist_ok=True)
-    fsx.replace(cfg.root / SETTINGS, {"format": 1, "output": str(output)})
-    return {"ok": True, "enabled": True, "output": str(output)}
-
-
-def disable(cfg: Config) -> dict[str, Any]:
-    path = cfg.root / SETTINGS
-    fsx.physical(path)
-    path.unlink(missing_ok=True)
-    return {"ok": True, "enabled": False}
 
 
 # --------------------------------------------------------------------------- plan
@@ -623,15 +556,6 @@ def _antecedents(results: list[dict]) -> Counter:
 # --------------------------------------------------------------------------- ejecución
 
 
-def _published(cfg: Config, name: str, output: Path) -> dict | None:
-    """Entrada propia de un parche ya publicado que nadie modificó después."""
-    entry = _ledger(cfg).get(name.lower())
-    target = output / name
-    if not entry or not target.is_file() or fsx.sha(target) != entry.get("sha256"):
-        return None
-    return entry
-
-
 def _base(cfg: Config, prof: Profile, name: str) -> tuple[Profile, bool]:
     """Orden de carga sobre el que se construye: sin la versión anterior del mismo parche."""
     order = list(prof.load_order or [])
@@ -680,6 +604,9 @@ def build(
         compiled = compile_plan(plan)
         report["name"] = compiled["patch"]
         cfg.bound_timeout(timeout)
+        allowed = None
+        if not preview:
+            publication.recover(cfg)
         if output is None and not preview:
             allowed = settings(cfg)
             if allowed is None:
@@ -687,6 +614,8 @@ def build(
                     "La escritura no está habilitada. La persona debe ejecutar: "
                     "bridge.py enable-ai --output <carpeta para los parches>"
                 )
+            if replace and not allowed["replace"]:
+                raise ValueError("Habilitá --allow-replace para reemplazar un parche")
             output = Path(allowed["output"])
     except (ValueError, OSError, fsx.IntegrityChanged) as exc:
         report["errors"].append(f"inputs: {exc}")
@@ -698,7 +627,7 @@ def build(
     job = _Build(cfg, compiled, report, patch_root, timeout, progress or (lambda _stage: None))
     try:
         fsx.write(patch_root / "plan.json", plan)
-        job.run(snapshot_id, None if preview else output, replace)
+        job.run(snapshot_id, None if preview else output, replace, allowed)
     except _Stop:
         pass
     except (ValueError, OSError, RuntimeError) as exc:
@@ -757,14 +686,16 @@ class _Build:
         return result.data
 
     # -- etapas
-    def run(self, snapshot_id: str | None, output: Path | None, replace: bool) -> None:
+    def run(
+        self, snapshot_id: str | None, output: Path | None, replace: bool, permission: dict | None
+    ) -> None:
         name = self.plan["patch"]
         self.enter("inputs")
         labgate.check_product(self.cfg)
         prof = admission.snapshot_for(self.cfg, snapshot_id)
         self.report["snapshot_id"] = prof.snapshot_id
         base, rebuilt = _base(self.cfg, prof, name)
-        previous = _published(self.cfg, name, output) if output else None
+        previous = publication.published(self.cfg, output / name) if output else None
         if output and (output / name).exists():
             if not replace:
                 self.stop(f"{name} already exists in {output}; use replace=true to rebuild it")
@@ -835,7 +766,22 @@ class _Build:
             ]
             return
         self.enter("publish")
-        self._publish(output / name, previous)
+
+        def revalidate():
+            labgate.check_product(self.cfg)
+            labgate.check_admitted(self.cfg, prof)
+
+        self.report["patch"] = publication.commit(
+            self.cfg,
+            self.root,
+            output / name,
+            self.staging.entries[name]["sha256"],
+            previous,
+            permission,
+            self.report,
+            revalidate=revalidate,
+        )
+        published_steps(self.report)
 
     def _describe(self, results: list[dict], masters: list[str]) -> None:
         name = self.plan["patch"]
@@ -1057,35 +1003,13 @@ class _Build:
                 f"{prof.language})."
             )
 
-    def _publish(self, target: Path, previous: dict | None) -> None:
-        assert self.staging
-        name = self.plan["patch"]
-        sha256 = self.staging.entries[name]["sha256"]
-        if previous is not None:
-            backup = self.root / "previous.esp"
-            backup.write_bytes(target.read_bytes())
-            self.report["backup"] = str(backup)
-        try:
-            publish(self.staging.data / name, target, sha256, replace=previous is not None)
-        except (OSError, fsx.IntegrityChanged) as exc:
-            self.stop(f"could not write {target}: {exc}")
-        ledger = _ledger(self.cfg)
-        ledger[name.lower()] = {
-            "path": str(target),
-            "sha256": sha256,
-            "run": self.root.name,
-            "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        }
-        fsx.replace(self.cfg.root / LEDGER, ledger)
-        self.report["patch"] = {
-            "path": str(target),
-            "sha256": sha256,
-            "bytes": target.stat().st_size,
-        }
-        after = self.report["must_load_after"]
-        self.report["next_steps"] = [
-            f"Activá {name} en MO2" + (f", después de {after[-1]}." if after else "."),
-            "Actualizá el snapshot (xedit_refresh o 'bridge.py refresh-snapshot') para que las "
-            "próximas consultas incluyan el parche.",
-        ]
-        _stage(self.report, "publish", True, path=str(target))
+
+def published_steps(report: dict) -> None:
+    name = report["name"]
+    after = report["must_load_after"]
+    report["next_steps"] = [
+        f"Activá {name} en MO2" + (f", después de {after[-1]}." if after else "."),
+        "Actualizá el snapshot (xedit_refresh o 'bridge.py refresh-snapshot') para que las "
+        "próximas consultas incluyan el parche.",
+    ]
+    _stage(report, "publish", True, path=report["patch"]["path"])
