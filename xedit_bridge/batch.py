@@ -203,7 +203,10 @@ def compile_tasks(api: ops.Ops, prof: Profile, requests: list) -> list[Task]:
 
 def run(api: ops.Ops, prof: Profile, tasks: list[Task], timeout: int | None) -> RunResult:
     body = pascal.body_batch([(t.op, t.body) for t in tasks])
-    result = api._run(body, prof, timeout)
+    return decode(prof, tasks, api._run(body, prof, timeout))
+
+
+def decode(prof: Profile, tasks: list[Task], result: RunResult) -> RunResult:
     if not result.ok:
         return result
     data = result.data

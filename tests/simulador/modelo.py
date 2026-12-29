@@ -654,6 +654,12 @@ class Motor:
         return {"r": respuesta}
 
     # -- sesión y archivos
+    def f_sleep(self, ms):
+        import time
+
+        assert 0 < ms <= 200
+        time.sleep(ms / 1000)
+
     def f_wbappname(self):
         return "SSEEdit"
 

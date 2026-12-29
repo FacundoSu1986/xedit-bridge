@@ -10,7 +10,7 @@ from tests.simulador.ejecutar import TABLA, host, llamadas
 from tests.simulador.modelo import Modelo
 from tests.simulador.puente import perfil, simulado
 from tests.test_authoring import DANO, mundo
-from xedit_bridge import authoring_pas, ops, pascal
+from xedit_bridge import authoring_pas, ops, pascal, worker_pas
 from xedit_bridge import patch as patch_mod
 from xedit_bridge.config import Config
 
@@ -22,6 +22,7 @@ def programas():
     formid = ("12EB7", "formid", "Skyrim.esm")
     return {
         "selftest": pascal.body_selftest(),
+        "worker": worker_pas.body("directorio/"),
         "batch": pascal.body_batch(
             [("plugins", pascal.body_plugins()), ("resolve", pascal.body_resolve(*formid))]
         ),
@@ -62,6 +63,8 @@ class Estatico(unittest.TestCase):
         propias = authoring_pas.PRELUDE
         for nombre, cuerpo in programas().items():
             extra = propias if nombre in ("create", "verify") else ""
+            if nombre == "worker":
+                extra = worker_pas.prelude()
             codigo = pascal.render(cuerpo, "salida.json", "0" * 16, extra)
             conocidas = {n.lower(): a for n, a in TABLA["funciones"].items()}
             conocidas |= {n.lower(): [a] for n, a in TABLA["nativas"].items()}

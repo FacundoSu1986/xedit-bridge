@@ -23,6 +23,7 @@ from . import config as cfgmod
 from . import ops as ops_mod
 from .native import AUTHORITY
 from .ops import Ops
+from .read_session import ReadSession
 from .runner import RunResult
 
 PROTOCOL = "2025-11-25"
@@ -531,11 +532,24 @@ TOOLS.append(
                 "items": {"oneOf": _batch_variants()},
             },
             "snapshot_id": _SNAPSHOT,
+            "session_id": _PREVIEW,
         },
         ("requests",),
     )
 )
 TOOLS += [
+    _tool(
+        "xedit_session",
+        "Open, inspect or close an optional supervised read-only session. "
+        "Pass its session_id to xedit_batch_read. Always close before other engine work and check integrity_verified.",
+        {
+            "action": {"type": "string", "enum": ["open", "status", "close"]},
+            "session_id": _PREVIEW,
+            "snapshot_id": _SNAPSHOT,
+        },
+        ("action",),
+        {**_LOCAL, "idempotentHint": False},
+    ),
     _tool(
         "xedit_jobs",
         "Recent jobs, progress and observed wall time percentiles by tool.",
@@ -937,6 +951,7 @@ class Server:
         self.cfg = cfgmod.load(Path(config_path) if config_path else None)
         self.ops = Ops(self.cfg)
         self.jobs: list[Job] = []
+        self.reader: ReadSession | None = None
 
     def _writing(self) -> bool:
         return authoring.settings(self.cfg) is not None
@@ -1004,6 +1019,41 @@ class Server:
                 job.control.cancel()
                 job.done.wait(CLOSE_SECONDS)
 
+        if self.reader is not None:
+            try:
+                self.reader.close()
+            except (RuntimeError, ValueError, OSError) as exc:
+                print("Error closing read session:", safety.clean_text(str(exc)), file=sys.stderr)
+            finally:
+                self.reader = None
+
+    def session(self, args: dict) -> dict:
+        action = _str_arg(args, "action")
+        sid = _str_arg(args, "session_id")
+        timeout = _int_arg(args, "timeout", None)
+        if timeout is not None:
+            self.cfg.bound_timeout(timeout)
+        if action == "open":
+            if sid or self.reader is not None:
+                raise review.Problem(
+                    "SESSION_BUSY", "Close the current session before opening another."
+                )
+            reader = ReadSession(self.ops, _str_arg(args, "snapshot_id"))
+            info = reader.open(timeout)
+            self.reader = reader
+            return info
+        if self.reader is None or sid != self.reader.id or "snapshot_id" in args:
+            raise review.Problem("UNKNOWN_SESSION", "Unknown session_id in this server")
+        if action == "status":
+            return self.reader.status()
+        if action == "close":
+            try:
+                return self.reader.close(timeout or 10)
+            finally:
+                if self.reader.done.is_set():
+                    self.reader = None
+        raise ValueError("Unknown session action")
+
     # -- herramientas
     def dispatch(
         self,
@@ -1040,6 +1090,12 @@ class Server:
                 _describe_page(name, args, result.data)
             return _text_result(result, cfg, max_chars=max_chars)
 
+        if name == "xedit_session":
+            return reply(RunResult(True, data=self.session(args)))
+        if self.reader and name not in _IMMEDIATE and name != "xedit_batch_read":
+            return _error_result(
+                "Close xedit_session before another engine operation.", "SESSION_BUSY"
+            )
         if name == "xedit_capabilities":
             return reply(RunResult(True, data=capabilities(cfg)))
         if name == "xedit_status":
@@ -1099,7 +1155,16 @@ class Server:
             )
         if name == "xedit_batch_read":
             requests = _list_arg(args, "requests")
-            result = ops.batch_read(requests, snapshot_id=text("snapshot_id"), timeout=timeout)
+            if self.reader:
+                if text("session_id") != self.reader.id:
+                    raise review.Problem(
+                        "SESSION_BUSY", "Pass the current session_id or close the session"
+                    )
+                result = self.reader.read(requests, text("snapshot_id"), timeout)
+            elif "session_id" in args:
+                raise review.Problem("UNKNOWN_SESSION", "Session not active in this server")
+            else:
+                result = ops.batch_read(requests, snapshot_id=text("snapshot_id"), timeout=timeout)
             for request, row in zip(requests, result.data.get("results", []), strict=False):
                 _describe_page(
                     "xedit_" + request["op"], {k: v for k, v in request.items() if k != "op"}, row

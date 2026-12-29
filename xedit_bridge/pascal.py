@@ -883,8 +883,12 @@ def body_plugins() -> str:
 
 def body_contents(plugin: str) -> str:
     """What a plugin has: header, masters and how many records of each type."""
+    return _contents(pliteral(plugin))
+
+
+def _contents(plugin: str) -> str:
     return f"""
-    f := XB_File({pliteral(plugin)});
+    f := XB_File({plugin});
     if Assigned(f) then begin
       XB_R.S['name'] := GetFileName(f);
       XB_R.B['esm'] := GetIsESM(f);
@@ -1005,8 +1009,17 @@ def body_record(
     version: str | None = None,
     offset: int = 0,
 ) -> str:
+    return _record(
+        _find(kind, ident, plugin, version),
+        pliteral(version or plugin or ""),
+        str(int(offset)),
+        str(int(max_nodes)),
+    )
+
+
+def _record(find: str, requested: str, offset: str, nodes: str) -> str:
     return f"""
-    {_find(kind, ident, plugin, version)}
+    {find}
     if Assigned(r) then begin
       it := XB_R.A['record'].AddObject;
       it.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
@@ -1014,14 +1027,14 @@ def body_record(
       it.S['sig'] := Signature(r);
       it.S['edid'] := EditorID(r);
       it.S['file'] := GetFileName(GetFile(r));
-      s := {pliteral(version or plugin or "")};
+      s := {requested};
       it.S['requested_file'] := s;
       if (s <> '') and not XB_Same(GetFileName(GetFile(r)), s) then
         it.S['warning'] := 'record resolved in ' + GetFileName(GetFile(r)) + ', not in ' + s;
       it.S['winner_file'] := GetFileName(GetFile(WinningOverride(MasterOrSelf(r))));
       n := 0;
-      j := {int(offset)};
-      XB_DumpPage(r, '', it.A['tree'], j, n, {int(max_nodes)});
+      j := {offset};
+      XB_DumpPage(r, '', it.A['tree'], j, n, {nodes});
       it.I['nodes'] := n;
       XB_R.I['count'] := n;
       XB_R.B['truncated'] := XB_R.B['tree_truncated'];
@@ -1046,8 +1059,18 @@ def body_conflict(
     """
     paths = [path for _key, path in (fields or [])]
     field_spec = "|".join(paths)
+    return _conflict(
+        _find(kind, ident, plugin, version),
+        pliteral(version or plugin or ""),
+        pliteral(field_spec),
+        str(int(offset)),
+        str(int(max_nodes)),
+    )
+
+
+def _conflict(find: str, requested: str, fields: str, offset: str, nodes: str) -> str:
     return f"""
-    {_find(kind, ident, plugin, version)}
+    {find}
     if Assigned(r) then begin
       XB_R.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
       XB_Identity(r, XB_R);
@@ -1059,27 +1082,27 @@ def body_conflict(
       end;
       w := WinningOverride(MasterOrSelf(r));
       XB_R.S['winner_file'] := GetFileName(GetFile(w));
-      XB_R.S['requested_file'] := {pliteral(plugin or "")};
+      XB_R.S['requested_file'] := {requested};
       XB_R.S['master_file'] := GetFileName(GetFile(MasterOrSelf(r)));
       XB_R.I['override_count'] := OverrideCount(MasterOrSelf(r));
       arr := XB_R.A['versions'];
       if OverrideCount(MasterOrSelf(r)) = 0 then begin
-        XB_AddVersion(MasterOrSelf(r), {pliteral(field_spec)}, arr, True);
+        XB_AddVersion(MasterOrSelf(r), {fields}, arr, True);
       end else begin
-        XB_AddVersion(MasterOrSelf(r), {pliteral(field_spec)}, arr, False);
+        XB_AddVersion(MasterOrSelf(r), {fields}, arr, False);
         for i := 0 to OverrideCount(MasterOrSelf(r)) - 1 do begin
-          XB_AddVersion(OverrideByIndex(MasterOrSelf(r), i), {pliteral(field_spec)}, arr, i = OverrideCount(MasterOrSelf(r)) - 1);
+          XB_AddVersion(OverrideByIndex(MasterOrSelf(r), i), {fields}, arr, i = OverrideCount(MasterOrSelf(r)) - 1);
         end;
       end;
       XB_R.I['version_count'] := OverrideCount(MasterOrSelf(r)) + 1;
       XB_R.B['has_conflict'] := OverrideCount(MasterOrSelf(r)) > 0;
       XB_R.S['level'] := XB_Level(w);
       n := 0;
-      j := {int(offset)};
+      j := {offset};
       if j = 0 then
-        XB_Dump(w, '', XB_R.A['winner_tree'], n, {int(max_nodes)})
+        XB_Dump(w, '', XB_R.A['winner_tree'], n, {nodes})
       else
-        XB_DumpPage(w, '', XB_R.A['winner_tree'], j, n, {int(max_nodes)});
+        XB_DumpPage(w, '', XB_R.A['winner_tree'], j, n, {nodes});
       XB_R.I['winner_nodes'] := n;
       XB_R.I['count'] := n;
       XB_R.B['truncated'] := XB_R.B['tree_truncated'];
@@ -1156,8 +1179,17 @@ def body_element(
     offset: int = 0,
 ) -> str:
     """Describe one element: value, options it accepts, children and link target."""
+    return _element(
+        _find(kind, ident, plugin, version),
+        pliteral(path),
+        str(int(offset)),
+        str(int(offset + max_children)),
+    )
+
+
+def _element(find: str, path: str, offset: str, end: str) -> str:
     return f"""
-    {_find(kind, ident, plugin, version)}
+    {find}
     if Assigned(r) then begin
       XB_R.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
       XB_Identity(r, XB_R);
@@ -1165,7 +1197,7 @@ def body_element(
       XB_R.S['edid'] := XB_Edid(r);
       XB_R.S['file'] := GetFileName(GetFile(r));
       XB_R.S['winner_file'] := GetFileName(GetFile(WinningOverride(MasterOrSelf(r))));
-      s := {pliteral(path)};
+      s := {path};
       XB_R.S['path'] := s;
       if s = '' then
         el := r
@@ -1201,9 +1233,9 @@ def body_element(
         end;
         XB_R.I['child_count'] := ElementCount(el);
         arr := XB_R.A['children'];
-        XB_R.B['truncated'] := ElementCount(el) > {int(offset + max_children)};
-        for i := {int(offset)} to ElementCount(el) - 1 do
-          if i < {int(offset + max_children)} then begin
+        XB_R.B['truncated'] := ElementCount(el) > {end};
+        for i := {offset} to ElementCount(el) - 1 do
+          if i < {end} then begin
             c := ElementByIndex(el, i);
             it := arr.AddObject;
             it.S['p'] := XB_Seg(el, c, i, XB_IsList(el));
@@ -1231,6 +1263,12 @@ def body_references(
     """ReferencedBy applies to the whole identity. References uses the chosen version."""
     if direction not in ("incoming", "outgoing"):
         raise ValueError("direction must be incoming or outgoing")
+    return _references(
+        _find(kind, ident, plugin, version), direction, str(int(offset)), str(int(offset + limit))
+    )
+
+
+def _references(find: str, direction: str, offset: str, end: str) -> str:
     incoming = direction == "incoming"
     fetch = "ReferencedByIndex" if incoming else "ReferencesByIndex"
     build = (
@@ -1252,7 +1290,7 @@ def body_references(
     """
     )
     return f"""
-    {_find(kind, ident, plugin, version)}
+    {find}
     if Assigned(r) then begin
       XB_Row(r,XB_R);
       s := GetFileName(GetFile(MasterOrSelf(r)));
@@ -1261,10 +1299,10 @@ def body_references(
       {build}
       XB_R.I['count'] := n;
       XB_R.I['total'] := n;
-      XB_R.B['truncated'] := n > {int(offset + limit)};
+      XB_R.B['truncated'] := n > {end};
       arr := XB_R.A['references'];
-      if n > {int(offset + limit)} then n := {int(offset + limit)};
-      for i := {int(offset)} to n - 1 do begin
+      if n > {end} then n := {end};
+      for i := {offset} to n - 1 do begin
         c := {fetch}(r, i);
         it := arr.AddObject;
         it.I['index'] := i;
@@ -1290,6 +1328,10 @@ def body_resolve(ident: str, kind: str, plugin: str | None, version: str | None 
         end;
         """
     selection = f"XB_Same(GetFileName(f),{pliteral(plugin)})" if plugin else "True"
+    return _candidates(pliteral(ident), selection, str(plugin is not None))
+
+
+def _candidates(ident: str, selection: str, pinned: str) -> str:
     return f"""
     arr := XB_R.A['candidates'];
     n := 0;
@@ -1300,8 +1342,8 @@ def body_resolve(ident: str, kind: str, plugin: str | None, version: str | None 
         for j := 0 to RecordCount(f) - 1 do begin
           c := RecordByIndex(f, j);
           if Assigned(c) then
-            if XB_Same(XB_Edid(c), {pliteral(ident)}) then
-              if {plugin is not None} or IsWinningOverride(c) then begin
+            if XB_Same(XB_Edid(c), {ident}) then
+              if {pinned} or IsWinningOverride(c) then begin
                 Inc(n);
                 r := c;
                 if n <= 100 then XB_Row(c,arr.AddObject);
@@ -1319,6 +1361,10 @@ def body_resolve(ident: str, kind: str, plugin: str | None, version: str | None 
 
 
 def body_definitions(signature: str = "") -> str:
+    return _definitions(pliteral(signature))
+
+
+def _definitions(signature: str) -> str:
     return f"""
     sl := TStringList.Create;
     try
@@ -1326,7 +1372,7 @@ def body_definitions(signature: str = "") -> str:
       arr := XB_R.A['definitions'];
       for i := 0 to sl.Count - 1 do begin
         s := Copy(sl[i], 1, 4);
-        if ({pliteral(signature)} = '') or XB_Same(s,{pliteral(signature)}) then begin
+        if ({signature} = '') or XB_Same(s,{signature}) then begin
           it := arr.AddObject;
           it.S['signature'] := s;
           it.S['name'] := Copy(sl[i], 8, Length(sl[i]));

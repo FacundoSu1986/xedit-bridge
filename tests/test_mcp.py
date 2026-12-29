@@ -144,6 +144,7 @@ class Servidor(unittest.TestCase):
                     "xedit_capabilities",
                     "xedit_patch_details",
                     "xedit_jobs",
+                    "xedit_session",
                     "xedit_cancel_job",
                     "xedit_result",
                 },

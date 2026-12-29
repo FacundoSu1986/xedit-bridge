@@ -203,3 +203,13 @@ def page(cfg: Config, ident: str, cursor: str | None) -> dict:
         "result_id": ident,
         **review.chunked(record["text"], review.fingerprint(record), cursor),
     }
+
+
+@contextmanager
+def controlled(control: Control) -> Iterator[None]:
+    """Vincular un supervisor auxiliar al bucle de espera del motor."""
+    token = _current.set(control)
+    try:
+        yield
+    finally:
+        _current.reset(token)
