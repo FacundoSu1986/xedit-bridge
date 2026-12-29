@@ -206,35 +206,65 @@ begin
     end;
 end;
 
-{ Record from its EditorID in the whole load order. The engine only searches a
-  file and its masters, so every file is asked. Two different records with the
-  same EditorID are reported instead of picking one. }
+function XB_Edid(e: IInterface): string;
+begin
+  Result := '';
+  try
+    Result := EditorID(e);
+  except
+    Result := '';
+  end;
+end;
+
+{ El indice de xEdit puede devolver un solo registro cuando hay varios en
+  un mismo archivo, o uno de sus masters. Comprobar las coincidencias propias.
+  Para listas grandes conviene reutilizar el record_key que devuelve la consulta. }
+function XB_EditorIn(f: IInterface; const edid: string; winners: Boolean): IInterface;
+var
+  i: Integer;
+  c: IInterface;
+begin
+  Result := nil;
+  c := RecordByEditorID(f, edid);
+  if not Assigned(c) then Exit;
+  if not XB_Same(GetFileName(GetFile(c)), GetFileName(f)) then Exit;
+  for i := 0 to RecordCount(f) - 1 do begin
+    c := RecordByIndex(f,i);
+    if Assigned(c) then
+      if XB_Same(XB_Edid(c), edid) then
+        if (not winners) or IsWinningOverride(c) then begin
+          if Assigned(Result) then begin
+            XB_Fail('editor id ' + edid + ' is ambiguous in ' + GetFileName(f) +
+              '. Use Plugin.esp:FormID');
+            Result := nil;
+            Exit;
+          end;
+          Result := c;
+        end;
+  end;
+end;
+
 function XB_ByEditorID(const edid: string): IInterface;
 var
   i: Integer;
   r: IInterface;
-  found: string;
 begin
   Result := nil;
-  found := '';
   for i := 0 to FileCount - 1 do begin
-    r := RecordByEditorID(FileByIndex(i), edid);
+    r := XB_EditorIn(FileByIndex(i), edid, True);
     if Assigned(r) then begin
-      r := MasterOrSelf(r);
-      if not Assigned(Result) then begin
-        Result := r;
-        found := GetFileName(GetFile(r)) + ' ' + IntToHex(GetLoadOrderFormID(r), 8);
-      end else if GetLoadOrderFormID(r) <> GetLoadOrderFormID(Result) then begin
-        XB_Fail('editor id ' + edid + ' is used by more than one record: ' + found + ' and ' +
-          GetFileName(GetFile(r)) + ' ' + IntToHex(GetLoadOrderFormID(r), 8) +
+      if Assigned(Result) then begin
+        XB_Fail('editor id ' + edid + ' is used by more than one record: ' +
+          GetFileName(GetFile(Result)) + ' and ' + GetFileName(GetFile(r)) +
           '. Use Plugin.esp:FormID');
         Result := nil;
         Exit;
       end;
+      Result := r;
     end;
   end;
   if not Assigned(Result) then
-    XB_Fail('editor id not found: ' + edid);
+    XB_Fail('editor id not found among winning records: ' + edid);
 end;
 
 { Winning version of a record named without a plugin. }
@@ -325,23 +355,11 @@ begin
   Result := XB_ResolveIn(aFile, hex, True);
 end;
 
-function XB_RecByEdidAny(aFile: IInterface; const edid: string): IInterface;
-begin
-  Result := RecordByEditorID(aFile, edid);
-  if not Assigned(Result) then
-    XB_Fail('editor id not found: ' + edid);
-end;
-
 function XB_RecByEdid(aFile: IInterface; const edid: string): IInterface;
 begin
-  Result := RecordByEditorID(aFile, edid);
+  Result := XB_EditorIn(aFile,edid,False);
   if not Assigned(Result) then
-    XB_Fail('editor id not found: ' + edid)
-  else if not XB_Same(GetFileName(GetFile(Result)), GetFileName(aFile)) then begin
-    XB_Fail('record ' + edid + ' belongs to ' + GetFileName(GetFile(Result)) +
-      ', not ' + GetFileName(aFile));
-    Result := nil;
-  end;
+    XB_Fail('editor id not found in ' + GetFileName(aFile) + ': ' + edid);
 end;
 
 { Una lista de entradas del mismo tipo: keywords, ingredientes, condiciones... }
@@ -435,16 +453,6 @@ var
 begin
   n := 0;
   XB_Dump(e, '', arr, n, maxn);
-end;
-
-function XB_Edid(e: IInterface): string;
-begin
-  Result := '';
-  try
-    Result := EditorID(e);
-  except
-    Result := '';
-  end;
 end;
 
 { El propietario del FormID puede no coincidir con el primer archivo que

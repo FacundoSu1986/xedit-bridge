@@ -78,6 +78,11 @@ def _known(item: Any, where: str, allowed: tuple[str, ...]) -> dict:
 
 def _string(value: Any, where: str, limit: int) -> str:
     _need(isinstance(value, str), where, "must be a string")
+    _need(
+        not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]", value),
+        where,
+        "has control characters or an invalid surrogate",
+    )
     _need(len(value) <= limit, where, f"too long ({len(value)} > {limit} characters)")
     return value
 
@@ -143,7 +148,6 @@ def _plain(raw: Any, where: str, keys: set[str]) -> dict[str, Any]:
     text = _string(raw, where, MAX_VALUE)
     if text.startswith("@") or _PLUGIN_REF_RE.fullmatch(text.strip()):
         return {"ref": _reference(text, where, keys)}
-    _need(not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", text), where, "has control characters")
     return {"value": text}
 
 
@@ -168,6 +172,7 @@ def _edit(raw: Any, where: str, keys: set[str], own: dict | None) -> dict[str, A
         "expected",
         "text",
         "unique",
+        "all_matches",
     )
     item = _known(raw, where, allowed)
     action = item.get("action", "set")
@@ -247,6 +252,10 @@ def _edit(raw: Any, where: str, keys: set[str], own: dict | None) -> dict[str, A
                 "element give only its path",
             )
             out.update(found)
+            if "all_matches" in item:
+                _need(type(item["all_matches"]) is bool, where, "all_matches must be boolean")
+                out["all_matches"] = item["all_matches"]
+                used.add("all_matches")
         used |= {"value", "ref"}
     else:
         out["from"] = ""
@@ -275,7 +284,10 @@ def compile_plan(plan: Any) -> dict[str, Any]:
     if "." + name.rpartition(".")[2].lower() not in (".esp", ".esm", ".esl"):
         name += ".esp"
     _need(
-        bool(_NAME_RE.fullmatch(name)),
+        bool(_NAME_RE.fullmatch(name))
+        and not re.fullmatch(
+            r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", name.split(".", 1)[0].rstrip(), re.I
+        ),
         "plan.name",
         "use letters, digits, spaces, dots, - or _ and the extension .esp",
     )
@@ -352,8 +364,8 @@ def compile_plan(plan: Any) -> dict[str, Any]:
     return {
         "patch": name,
         "light": light,
-        "author": _string(plan.get("author") or "", "plan.author", 200),
-        "description": _string(plan.get("description") or "", "plan.description", 1000),
+        "author": _string(plan.get("author", ""), "plan.author", 200),
+        "description": _string(plan.get("description", ""), "plan.description", 1000),
         "max_nodes": MAX_NODES,
         "records": compiled,
     }
@@ -515,7 +527,7 @@ def _check_edits(record: dict, result: dict) -> list[str]:
     received = result.get("edits") or []
     if len(record["edits"]) != len(received):
         return [f"record {record['key']}: missing or extra edit results"]
-    resolved: set[str] = set()
+    resolved: set[tuple[str, ...]] = set()
     for j, (edit, got) in enumerate(zip(record["edits"], received, strict=True)):
         where = f"record {record['key']}, edit {j + 1} ({edit['path']})"
         if edit["action"] != got.get("action") or edit["path"] != got.get("path"):
@@ -523,11 +535,13 @@ def _check_edits(record: dict, result: dict) -> list[str]:
             continue
         if "expected" in edit and got.get("before") != edit["expected"]:
             errors.append(f"{where}: precondition was not verified")
-        if edit["action"] in ("set", "copy", "flags"):
-            path = got.get("resolved")
-            if not path or path in resolved:
-                errors.append(f"{where}: unresolved or duplicate assignment")
-            else:
+        if edit["action"] in ("set", "copy", "flags", "remove"):
+            path = tuple(part.strip().casefold() for part in got.get("resolved", "").split("\\"))
+            if not path[0] or any(previous[: len(path)] == path for previous in resolved):
+                errors.append(
+                    f"{where}: unresolved or duplicate assignment which replaces a previous edit"
+                )
+            elif edit["action"] != "remove":
                 resolved.add(path)
         if edit["action"] in ("set", "add", "flags") and "fields" not in edit:
             compare(edit, got, where)

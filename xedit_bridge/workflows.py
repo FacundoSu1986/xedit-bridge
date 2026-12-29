@@ -110,7 +110,7 @@ def _recipe(row: dict) -> dict:
         ref = pair["item"]
         plugin, kind, value = ops.parse_ident(ref)
         if kind == "formid" and plugin:
-            key = f"{plugin.casefold()}:{int(value, 16):06x}"
+            key = f"{plugin.casefold()}:{int(value.removeprefix('$'), 16):06x}"
         else:
             key = ref.strip().casefold()
         original.setdefault(key, ref)

@@ -309,6 +309,10 @@ _EDIT = {
             **workflows.TEXT,
             "description": "Literal string for action set. No reference substitution.",
         },
+        "all_matches": {
+            "type": "boolean",
+            "description": "Only remove by ref. Opt in to deleting multiple matching entries.",
+        },
         "unique": {
             "type": "boolean",
             "description": "Avoid duplicate entries when adding keywords or leveled items.",

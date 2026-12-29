@@ -82,7 +82,7 @@ begin
   if o.S['kind'] = 'formid' then
     Result := XB_RecAny(f, o.S['value'])
   else
-    Result := XB_RecByEdidAny(f, o.S['value']);
+    Result := XB_RecByEdid(f, o.S['value']);
   { Con 8 digitos el numero es del orden de carga: si no corresponde al plugin
     nombrado, el registro encontrado es otro. }
   if Assigned(Result) and (Length(XB_HexBody(o.S['value'])) = 8) and (o.S['kind'] = 'formid') then
@@ -436,6 +436,7 @@ begin
   el := XA_Resolve(rec, ed.A['segs'], False);
   if not Assigned(el) then
     Exit;
+  rep.S['resolved'] := Path(el);
   if not ed.Contains('ref') then begin
     rep.S['before'] := GetEditValue(el);
     c := GetContainer(el);
@@ -448,6 +449,14 @@ begin
   t := XA_Find(ed.O['ref']);
   if not Assigned(t) then
     Exit;
+  n := ElementCount(el);
+  gone := 0;
+  for i := 0 to n - 1 do
+    if XA_Points(ElementByIndex(el,i), GetLoadOrderFormID(t), 3) then Inc(gone);
+  if (gone > 1) and (not ed.B['all_matches']) then begin
+    XA_Fail('several entries point to this record. Specify the entry path or all_matches=true');
+    Exit;
+  end;
   gone := 0;
   for i := ElementCount(el) - 1 downto 0 do begin
     c := ElementByIndex(el, i);
@@ -458,6 +467,7 @@ begin
     end;
   end;
   rep.I['removed'] := gone;
+  if ElementCount(el) <> n - gone then XA_Fail('unexpected list length after removal');
   if gone = 0 then
     XA_Fail('no entry of this list points to that record')
   else if ElementCount(el) = 0 then
