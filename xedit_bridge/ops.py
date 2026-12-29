@@ -250,9 +250,23 @@ class Ops:
         same = snapshot.entries[listed]["sha256"] == admitted.entries[admitted.target]["sha256"]
         return snapshot if same or _captured(snapshot) >= _captured(admitted) else admitted
 
-    def _run(self, body: str, prof, timeout: int | None, **options) -> RunResult:
-        """Ejecutar una consulta y anotar de qué copia salió la respuesta."""
-        result = self.bridge.run(body, prof, timeout, **options)
+    def _run(
+        self, body: str, prof, timeout: int | None, *, own_order_report: bool = False, **options
+    ) -> RunResult:
+        """Verificar cada lectura. Lotes y diagnósticos comprueban su propio orden."""
+        probe = prof.snapshot_id is not None and not own_order_report
+        result = self.bridge.run(
+            pascal.ORDER_PROBE + body if probe else body, prof, timeout, **options
+        )
+        if probe:
+            loaded = result.data.pop("observed_order", None)
+            if result.ok and not cfgmod.order_matches(loaded, prof.load_order or prof.plugins):
+                result.ok = False
+                result.error = "The engine load order differs from the selected snapshot"
+                result.data = {"snapshot_id": prof.snapshot_id, "order_matches": False, "ok": False}
+                return result
+            if result.ok:
+                result.data["order_matches"] = True
         if result.ok:
             result.data["snapshot_id"] = prof.snapshot_id
             result.data["copy"] = prof.data_path.parent.name
@@ -606,11 +620,12 @@ class Ops:
                 data={"artifact_matches": False, "snapshot_id": prof.snapshot_id},
                 error="The active file differs from the verified patch",
             )
-        result = self._run(pascal.body_active(target), prof, timeout)
+        result = self._run(pascal.body_active(target), prof, timeout, own_order_report=True)
         if not result.ok:
             return result
         data = result.data
-        order = [n.lower() for n in data.pop("loaded_order", []) if n.lower() != "skyrimse.exe"]
+        loaded = data.pop("loaded_order", [])
+        order = [n.lower() for n in loaded if isinstance(n, str) and n.lower() != "skyrimse.exe"]
         after = entry["must_load_after"]
         records = data["records"]
         actual = {r["record_key"].casefold(): r["sig"] for r in records}
@@ -619,7 +634,7 @@ class Ops:
         valid = actual == {k.casefold(): sig for k, sig in planned.items()} and len(actual) == len(
             records
         )
-        matches = order == [n.lower() for n in prof.plugins]
+        matches = cfgmod.order_matches(loaded, prof.plugins)
         late = [
             n
             for n in after
@@ -655,16 +670,16 @@ class Ops:
 
         limit = _bounded("limit", limit, (1, 200))
         prof = admission.snapshot_for(self.cfg, snapshot_id)
-        result = self._run(leveled.BODY, prof, timeout, prelude=leveled.PRELUDE)
+        result = self._run(
+            leveled.BODY, prof, timeout, own_order_report=True, prelude=leveled.PRELUDE
+        )
         graph = result.data.pop("list_graph", {})
         if not result.ok:
             result.data.update(clean=False, coverage_complete=False)
             return result
-        loaded = [
-            n.lower() for n in result.data.pop("loaded_order", []) if n.lower() != "skyrimse.exe"
-        ]
+        loaded = result.data.pop("loaded_order", [])
         try:
-            if loaded != [n.lower() for n in prof.plugins]:
+            if not cfgmod.order_matches(loaded, prof.plugins):
                 raise ValueError("Engine loaded a different order")
             result.data.update(leveled.analyze(graph, limit))
         except ValueError as exc:
@@ -695,7 +710,7 @@ class Ops:
             prof = self._profile(profile, snapshot_id=snapshot_id)
         except ValueError as exc:
             return RunResult(ok=False, error=str(exc))
-        result = self._run(pascal.body_load_order(), prof, timeout)
+        result = self._run(pascal.body_load_order(), prof, timeout, own_order_report=True)
         if result.ok:
             info = None
             if prof.snapshot_id:
@@ -721,9 +736,7 @@ class Ops:
             loaded = [
                 str(item.get("name", "")).lower() for item in result.data.get("load_order") or []
             ]
-            wanted = [name.lower() for name in prof.plugins]
-            # El motor agrega su módulo interno (SkyrimSE.exe), que no es un plugin.
-            matches = [name for name in loaded if not name.endswith(".exe")] == wanted
+            matches = cfgmod.order_matches(loaded, prof.plugins)
             result.data["order_matches"] = matches
             if not matches:
                 result.data.setdefault("warnings", []).append(

@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from tests.fixtures import Mo2Fixture, plugin
 from tests.simulador.ejecutar import host
+from tests.simulador.modelo import Motor
 from tests.simulador.puente import perfil, simulado
 from tests.test_authoring import mundo
 from xedit_bridge import admission, fsx, labgate, locks, maintenance, ops, publication
@@ -178,6 +179,46 @@ class Identidad(unittest.TestCase):
         otro.nuevo("MISC", 0x801).agregar("EDID").v = "OtroLingote"
         self.enterContext(simulado(cfg, perfil(cfg, modelo)))
         self.api = ops.Ops(cfg)
+
+    def test_lecturas_individuales_rechazan_otro_orden_sin_entregar_un_ganador(self):
+        normal = Motor.f_filebyindex
+
+        def invertido(motor, i):
+            return normal(motor, len(motor.m.archivos) - i - 1)
+
+        with patch.object(Motor, "f_filebyindex", invertido):
+            for operacion, argumentos in (
+                ("query", ("WEAP",)),
+                ("resolve", ("IronSword",)),
+                ("record", ("IronSword",)),
+                ("conflict", ("IronSword",)),
+                ("plugins", ()),
+                ("element", ("IronSword", "FULL")),
+                ("contents", ("Armas.esp",)),
+                ("references", ("IronSword",)),
+            ):
+                with self.subTest(operacion=operacion):
+                    r = getattr(self.api, operacion)(*argumentos)
+                    self.assertFalse(r.ok)
+                    self.assertIs(r.data["order_matches"], False)
+                    self.assertNotIn("Armas.esp", str(r.data))
+            diagnostico = self.api.snapshot()
+            self.assertTrue(diagnostico.ok)
+            self.assertFalse(diagnostico.data["order_matches"])
+
+    def test_el_diagnostico_no_ignora_otros_ejecutables_ni_modulos_duplicados(self):
+        prof = self.api._profile()
+        for modulos, ok in [
+            (["SkyrimSE.exe"], True),
+            (["Otro.exe"], False),
+            (["SkyrimSE.exe", "SkyrimSE.exe"], False),
+        ]:
+            with self.subTest(modulos=modulos):
+                resultado = ops.RunResult(
+                    True, data={"load_order": [{"name": n} for n in [*modulos, *prof.plugins]]}
+                )
+                with patch.object(self.api.bridge, "run", return_value=resultado):
+                    self.assertIs(self.api.snapshot().data["order_matches"], ok)
 
     def test_editor_id_con_version_explicita_no_cae_en_un_master(self):
         esperado = self.api.record("IronSword", plugin="Armas.esp")

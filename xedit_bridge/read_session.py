@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from . import admission, batch, fsx, jobs, labgate, ops, pascal, review, worker_pas
+from .config import order_matches
 from .runner import RunResult
 
 
@@ -66,8 +67,7 @@ class ReadSession:
         ).start()
         try:
             ready = self._wait(0, "", bound)
-            names = [n.lower() for n in ready["loaded_order"] if n.lower() != "skyrimse.exe"]
-            if names != [n.lower() for n in self.prof.plugins]:
+            if not order_matches(ready.get("loaded_order"), self.prof.plugins):
                 raise review.Problem("ORDER_MISMATCH", "El motor abrió un orden de carga diferente")
             self._check()
             self.startup_s = round(time.monotonic() - self.started, 3)

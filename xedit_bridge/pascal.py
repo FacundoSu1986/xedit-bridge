@@ -1498,6 +1498,12 @@ def _definitions(signature: str) -> str:
     """
 
 
+ORDER_PROBE = """
+    for i := 0 to FileCount - 1 do
+      XB_R.A['observed_order'].Add(GetFileName(FileByIndex(i)));
+"""
+
+
 def body_load_order() -> str:
     """Effective load order as seen by the engine (FileCount order)."""
     return r"""

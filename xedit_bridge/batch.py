@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import filters, ops, pascal, schema
-from .config import Profile
+from .config import Profile, order_matches
 from .runner import RunResult
 
 MAX_CALLS = 32
@@ -217,15 +217,14 @@ def compile_tasks(api: ops.Ops, prof: Profile, requests: list) -> list[Task]:
 
 def run(api: ops.Ops, prof: Profile, tasks: list[Task], timeout: int | None) -> RunResult:
     body = pascal.body_batch([(t.op, t.body) for t in tasks])
-    return decode(prof, tasks, api._run(body, prof, timeout))
+    return decode(prof, tasks, api._run(body, prof, timeout, own_order_report=True))
 
 
 def decode(prof: Profile, tasks: list[Task], result: RunResult) -> RunResult:
     if not result.ok:
         return result
     data = result.data
-    order = [n.lower() for n in data.pop("loaded_order", []) if n.lower() != "skyrimse.exe"]
-    data["order_matches"] = order == [n.lower() for n in prof.plugins]
+    data["order_matches"] = order_matches(data.pop("loaded_order", None), prof.plugins)
     results = data.get("results", [])
     if (
         not data["order_matches"]

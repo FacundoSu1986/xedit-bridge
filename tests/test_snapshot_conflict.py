@@ -323,7 +323,11 @@ class OpsConflict(unittest.TestCase):
         )
         fake = RunResult(
             True,
-            data={"versions": [{"file": "Skyrim.esm", "is_winner": True}], "has_conflict": False},
+            data={
+                "observed_order": prof.load_order,
+                "versions": [{"file": "Skyrim.esm", "is_winner": True}],
+                "has_conflict": False,
+            },
         )
         with (
             patch.object(self.api, "_profile", return_value=prof),
@@ -335,7 +339,11 @@ class OpsConflict(unittest.TestCase):
         # ...and conflicts honours --plugin the same way.
         with (
             patch.object(self.api, "_profile", return_value=prof),
-            patch.object(self.api.bridge, "run", return_value=RunResult(True, data={})) as run,
+            patch.object(
+                self.api.bridge,
+                "run",
+                return_value=RunResult(True, data={"observed_order": prof.load_order}),
+            ) as run,
         ):
             self.assertTrue(self.api.conflicts("WEAP", plugin="Skyrim.esm").ok)
         self.assertIn("XB_File('Skyrim.esm')", run.call_args.args[0])
@@ -350,7 +358,11 @@ class OpsConflict(unittest.TestCase):
         )
         with (
             patch.object(self.api, "_profile", return_value=prof),
-            patch.object(self.api.bridge, "run", return_value=RunResult(True, data={})) as run,
+            patch.object(
+                self.api.bridge,
+                "run",
+                return_value=RunResult(True, data={"observed_order": prof.load_order}),
+            ) as run,
         ):
             result = self.api.record("Skyrim.esm:04A38F", profile="abc123")
         self.assertTrue(result.ok)

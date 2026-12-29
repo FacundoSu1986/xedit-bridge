@@ -35,7 +35,7 @@ from . import (
     safety,
     schema,
 )
-from .config import Config, Profile
+from .config import Config, Profile, order_matches
 from .patch import Staging, _finish, _normalize_value, _stage, lost_text
 from .runner import Bridge, RunResult
 
@@ -670,8 +670,7 @@ def _check_edits(record: dict, result: dict) -> list[str]:
 def _native_ids(profile: Profile, data: dict) -> dict[str, str]:
     """Traducir los índices de la sesión nativa (solo dependencias) a sus propietarios."""
     order = native._closure_for(profile, profile.target)
-    loaded = [n.lower() for n in data.get("loaded_plugins", []) if n.lower() != "skyrimse.exe"]
-    if loaded != [n.lower() for n in order]:
+    if not order_matches(data.get("loaded_plugins"), order):
         return {}  # No atribuir un error previo si no se pudo determinar el orden exacto.
     full = light = 0
     indices = {}
@@ -1022,12 +1021,8 @@ class _Build:
         problems = []
         if data.get("tree_truncated"):
             self.stop("incomplete record tree on verification")
-        expected_order = [n.lower() for n in self.staging.order]
         for info in (created, data):
-            loaded = [
-                n.lower() for n in info.get("loaded_order", []) if n.lower() != "skyrimse.exe"
-            ]
-            if loaded != expected_order:
+            if not order_matches(info.get("loaded_order"), self.staging.order):
                 self.stop("engine load order differs from the selected snapshot")
             if info.get("light") is not self.plan["light"] or info.get("esm") is not False:
                 self.stop("unexpected ESL or ESM flag")

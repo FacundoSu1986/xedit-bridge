@@ -19,6 +19,16 @@ ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "config.json"
 
 
+def order_matches(loaded: object, expected: list[str]) -> bool:
+    """Solo se admite, como extra, una instancia del módulo interno SkyrimSE.exe."""
+    if not isinstance(loaded, list) or not all(isinstance(n, str) for n in loaded):
+        return False
+    names = [n.lower() for n in loaded]
+    if "skyrimse.exe" in names:
+        names.remove("skyrimse.exe")
+    return names == [n.lower() for n in expected]
+
+
 class PendingFiles:
     """Conservar únicamente las copias que se llegaron a publicar."""
 
