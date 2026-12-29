@@ -81,6 +81,20 @@ En `xedit_record` seguí `tree[].p` para las rutas reutilizables y `tree[].links
 
 `xedit_scan` recorre el índice del archivo, incluidos registros anidados. Sin `plugin` trabaja con ganadores. Para buscar versiones desplazadas indicá el plugin y `where.wins=false`. `parent` admite el identificador del contenedor, como una celda, mundo o tema de diálogo. Para REFR y ACHR podés filtrar por `where.base_key` o `where.base_signature`.
 
+Para encontrar una celda exterior y los objetos que están en su cuadrícula, indicá el mundo en ``parent``. Dos mundos pueden usar las mismas coordenadas. En el modelo de prueba el mundo ``Skyrim.esm:001234`` tiene una celda en (−1, 1).
+
+```json
+{
+  "name":"xedit_scan",
+  "arguments":{
+    "snapshot_id":"0123456789abcdef","parent":"Skyrim.esm:001234",
+    "where":{"grid":{"x":-1,"y":1}}
+  }
+}
+```
+
+``grid_source`` indica si la cuadrícula procede de ``XCLC`` en una CELL o de ``DATA\Position`` en una referencia exterior REFR o ACHR. Se usa la posición de la versión consultada, aunque esté almacenada en la celda persistente del mundo. Cada lado mide 4096 unidades y se redondea hacia menos infinito, como en [wbPositionToGridCell](https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/Core/wbInterface.pas#L5456-L5465). ``position`` da los tres ejes del objeto en el orden X, Y, Z cuando están presentes. Una referencia interior o sin un ancestro WRLD identificado queda fuera del filtro de cuadrícula.
+
 Las condiciones se combinan con Y antes de paginar. `where.fields` acepta hasta 16 pruebas. `exists` y `absent` omiten `value`. `eq` y `ne` comparan el texto de edición exacto de un campo existente. `contains` ignora mayúsculas. `links_to` compara el destino por clave estable. `scripted` comprueba la presencia de VMAD. `identical_to_master` incluye la restauración que gana un conflicto. Consultá `scan_filter_flags` para el resto.
 
 Si recibís `next_cursor`, repetí la misma consulta con `cursor` y sin `offset`. Conservá los demás parámetros. Un cambio de consulta o de captura invalida el cursor. El fin de una página y el recorte de una respuesta por transporte tienen procedimientos diferentes.

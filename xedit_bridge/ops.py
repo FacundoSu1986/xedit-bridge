@@ -125,7 +125,8 @@ def _signature(value: str) -> str:
 #: Claves propias del informe: un campo con ese nombre las pisaría.
 RESERVED_FIELDS = frozenset(
     "absent read_errors count deleted edid file formid identical_to_master is_master is_winner level "
-    "load_order master_file override_count sig winner_file record_key origin_file local_id wins parents injected".split()
+    "load_order master_file override_count sig winner_file record_key origin_file local_id "
+    "wins parents injected grid grid_source position".split()
 )
 
 

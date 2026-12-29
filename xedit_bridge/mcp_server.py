@@ -531,7 +531,8 @@ TOOLS += [
     _tool(
         "xedit_scan",
         "Scan the file record index including exterior cells, placed references, "
-        "dialog responses and other nested records. Returns parent keys and effective winners.",
+        "dialog responses and other nested records. Returns parent keys and effective winners. "
+        "Use where.grid and a WRLD parent for a particular exterior cell.",
         {
             "signature": _SIGNATURE,
             "plugin": _VERSION,
@@ -999,6 +1000,13 @@ def capabilities(cfg: cfgmod.Config) -> dict:
         "record_definitions": "xedit_schema",
         "scan": "file_record_index",
         "scan_filter_flags": list(filters.FLAGS),
+        "scan_filters": list(filters.SCHEMA["properties"]),
+        "exterior_grid": {
+            "cell_size": 4096,
+            "coordinates": ["x", "y"],
+            "signatures": ["CELL", "REFR", "ACHR"],
+            "worldspace_filter": "parent",
+        },
         "scan_predicates": list(filters.OPS),
         "references": ["incoming", "outgoing"],
         "patch": {

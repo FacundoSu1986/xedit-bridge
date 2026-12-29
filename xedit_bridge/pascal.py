@@ -617,6 +617,8 @@ begin
         if hx <> last then begin
           last := hx;
           if XB_Same(hx, wanted) then Result := True;
+          if wanted = 'WRLD' then
+            if Signature(parent) = 'WRLD' then Result := True;
           if Assigned(dest) then begin
             it := dest.AddObject;
             XB_Identity(parent, it);
@@ -631,7 +633,61 @@ begin
   end;
 end;
 
+{ Skyrim: Core/wbInterface.pas, wbPositionToGridCell. Trunc alone
+  rounds toward zero for negative coordinates, except on the boundary. }
+function XB_CellIndex(v: Double): Integer;
+begin
+  Result := Trunc(v / 4096.0);
+  if v < Result * 4096.0 then Dec(Result);
+end;
+
+function XB_Coordinates(r: IInterface; obj: TJsonObject; var gx, gy: Integer): Boolean;
+var
+  sig, source: string;
+  x, y: Double;
+  position: TJsonArray;
+begin
+  Result := False;
+  sig := Signature(r);
+  if sig = 'CELL' then begin
+    if not ElementExists(r,'XCLC\X') then Exit;
+    if not ElementExists(r,'XCLC\Y') then Exit;
+    gx := GetElementNativeValues(r,'XCLC\X');
+    gy := GetElementNativeValues(r,'XCLC\Y');
+    source := 'XCLC';
+  end else begin
+    if (sig <> 'REFR') and (sig <> 'ACHR') then Exit;
+    if not ElementExists(r,'DATA\Position\X') then Exit;
+    if not ElementExists(r,'DATA\Position\Y') then Exit;
+    if not ElementExists(r,'DATA\Position\Z') then Exit;
+    x := GetElementNativeValues(r,'DATA\Position\X');
+    y := GetElementNativeValues(r,'DATA\Position\Y');
+    if Assigned(obj) then begin
+      position := obj.A['position'];
+      position.Add(x);
+      position.Add(y);
+      position.Add(GetElementNativeValues(r,'DATA\Position\Z'));
+    end;
+    { An interior also has coordinates. Persistent references may be
+      stored outside the cell that corresponds to their actual position. }
+    if not XB_InParent(r, 'WRLD', nil) then Exit;
+    if (x < -134217728.0) or (x >= 134217728.0) or
+       (y < -134217728.0) or (y >= 134217728.0) then Exit;
+    gx := XB_CellIndex(x);
+    gy := XB_CellIndex(y);
+    source := 'DATA\Position';
+  end;
+  Result := True;
+  if Assigned(obj) then begin
+    obj.O['grid'].I['x'] := gx;
+    obj.O['grid'].I['y'] := gy;
+    obj.S['grid_source'] := source;
+  end;
+end;
+
 procedure XB_Row(r: IInterface; it: TJsonObject);
+var
+  gx, gy: Integer;
 begin
   it.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
   XB_Identity(r, it);
@@ -642,6 +698,7 @@ begin
   it.B['injected'] := IsInjected(r);
   if GetIsDeleted(r) then it.B['deleted'] := True;
   XB_InParent(r, '', it.A['parents']);
+  XB_Coordinates(r, it, gx, gy);
 end;
 
 { Propiedades del registro seleccionado. Consultar los maestros segun el

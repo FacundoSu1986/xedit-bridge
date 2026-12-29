@@ -121,7 +121,7 @@ GenerateLODTES5Trees,"host, lectura o llamada",no,405,https://github.com/TES5Edi
 GetContainer,adaptador,sí,2099,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2099
 GetEditValue,adaptador,sí,2093,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2093
 GetElementEditValues,adaptador,sí,2129,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2129
-GetElementNativeValues,adaptador,no,2131,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2131
+GetElementNativeValues,adaptador,sí,2131,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2131
 GetElementState,adaptador,no,2116,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2116
 GetFile,adaptador,sí,2098,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2098
 GetFileName,adaptador,sí,2205,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2205

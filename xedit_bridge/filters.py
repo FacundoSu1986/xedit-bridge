@@ -33,6 +33,16 @@ SCHEMA: dict[str, Any] = {
             "description": "Stable plugin:localID of a placed object's base.",
         },
         "base_signature": {"type": "string", "minLength": 4, "maxLength": 4},
+        "grid": {
+            "type": "object",
+            "description": "Exterior CELL coordinates or the grid of an exterior REFR/ACHR position. Add parent with a WRLD key to restrict the worldspace.",
+            "additionalProperties": False,
+            "required": ["x", "y"],
+            "properties": {
+                axis: {"type": "integer", "minimum": -32768, "maximum": 32767}
+                for axis in ("x", "y")
+            },
+        },
         "fields": {
             "type": "array",
             "minItems": 1,
@@ -73,6 +83,16 @@ def normalize(raw: object, prof: Profile) -> dict:
             if type(item) is not bool:
                 raise ValueError(f"where.{name} must be a boolean")
             spec[name] = item
+        elif name == "grid":
+            if (
+                not isinstance(item, dict)
+                or set(item) != {"x", "y"}
+                or any(
+                    type(axis) is not int or not -32768 <= axis <= 32767 for axis in item.values()
+                )
+            ):
+                raise ValueError("where.grid requires integer x and y in -32768..32767")
+            spec[name] = {"x": item["x"], "y": item["y"]}
         elif name == "base_signature":
             spec[name] = ops._signature(item)
         elif name == "base_key":
@@ -115,6 +135,9 @@ def initialize(spec: dict) -> str:
                 result.append("it := flt.A['fields'].AddObject;")
                 for name, text in item.items():
                     result.append(f"it.S[{pliteral(name)}] := {pliteral(text)};")
+        elif key == "grid":
+            for axis in ("x", "y"):
+                result.append(f"flt.O['grid'].I['{axis}'] := {value[axis]};")
         elif key in FLAGS:
             result.append(f"flt.B[{pliteral(key)}] := {bool(value)};")
         else:
@@ -152,7 +175,7 @@ var
   t: IInterface;
   test: TJsonObject;
   op, value, actual: string;
-  i: Integer;
+  i, gx, gy: Integer;
 begin
   Result := True;
   if not Assigned(flt) then Exit;
@@ -177,6 +200,10 @@ begin
     if flt.B['scripted'] <> ElementExists(r,'VMAD') then Exit;
   if flt.Contains('identical_to_master') then
     if flt.B['identical_to_master'] <> XB_Identical(r) then Exit;
+  if flt.Contains('grid') then begin
+    if not XB_Coordinates(r,nil,gx,gy) then Exit;
+    if (gx <> flt.O['grid'].I['x']) or (gy <> flt.O['grid'].I['y']) then Exit;
+  end;
   if flt.Contains('base_key') or flt.Contains('base_signature') then begin
     if (Signature(r) <> 'REFR') and (Signature(r) <> 'ACHR') then Exit;
     t := BaseRecord(r);

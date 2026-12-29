@@ -155,6 +155,9 @@
   "GetElementEditValues": [
    2
   ],
+  "GetElementNativeValues": [
+   2
+  ],
   "GetFile": [
    1
   ],

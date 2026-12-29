@@ -24,6 +24,7 @@ from tests.test_auditor import HERRAMIENTAS_HABILITABLES, HERRAMIENTAS_MCP
 from tests.test_authoring import DANO, cambio, mundo, plan
 from tests.test_confirmacion import solicitud
 from tests.test_documentacion import bloques
+from tests.test_lectura_ampliada import anidados
 from xedit_bridge import (
     admission,
     authoring,
@@ -45,7 +46,10 @@ def servidor(escritura):
         root = Path(tmp).resolve()
         cfg = config.Config(root / "root", {})
         cfg.root.mkdir()
-        model = mundo()
+        model = anidados()
+        celda = model.por_nombre("Skyrim.esm").propio(("Skyrim.esm", 0x1235)).agregar("XCLC")
+        celda.hijo("X").v = -1
+        celda.hijo("Y").v = 1
         for f in model.archivos:
             for r in f.registros:
                 if r.hijo("FULL") is not None:
@@ -287,6 +291,8 @@ async def sesion(escritura):
                 "xedit_redirect",
             ):
                 assert doc["publishable"] and doc["review_complete"]
+            if "grid" in solicitud_doc["arguments"].get("where", {}):
+                assert [row["record_key"] for row in doc["records"]] == ["Skyrim.esm:001235"]
             ejecutados.append(herramienta)
         out["ejemplos_guia"] = ejecutados
         ident = {"ident": "Skyrim.esm:012EB7"}

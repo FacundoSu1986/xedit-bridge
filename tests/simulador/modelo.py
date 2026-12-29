@@ -94,6 +94,14 @@ ARTICULOS = lista(
     ordenada=True,
     contador="COCT - Count",
 )
+POSICION = estructura(
+    "DATA - Position/Rotation",
+    [
+        estructura(nombre, [valor(eje, "decimal") for eje in "XYZ"])
+        for nombre in ("Position", "Rotation")
+    ],
+    "DATA",
+)
 ESQUEMA: dict[str, tuple[Def, ...]] = {
     "WEAP": (
         EDID,
@@ -213,7 +221,11 @@ ESQUEMA: dict[str, tuple[Def, ...]] = {
         ),
         valor("RNAM - Race", "ref", "RNAM", firmas=("RACE",)),
     ),
-    "CELL": (EDID, FULL),
+    "CELL": (
+        EDID,
+        FULL,
+        estructura("XCLC - Grid", [valor("X", "entero"), valor("Y", "entero")], "XCLC"),
+    ),
     "WRLD": (EDID, FULL),
     "DIAL": (EDID, FULL),
     "INFO": (
@@ -222,8 +234,8 @@ ESQUEMA: dict[str, tuple[Def, ...]] = {
             "Responses", opcional("Response", [valor("NAM1 - Response Text", "lstring", "NAM1")])
         ),
     ),
-    "REFR": (EDID, valor("NAME - Base", "ref", "NAME")),
-    "ACHR": (EDID, valor("NAME - Base", "ref", "NAME", firmas=("NPC_",))),
+    "REFR": (EDID, valor("NAME - Base", "ref", "NAME"), POSICION),
+    "ACHR": (EDID, valor("NAME - Base", "ref", "NAME", firmas=("NPC_",)), POSICION),
     "NAVM": (EDID,),
 }
 CABECERA_REGISTRO = estructura(
@@ -1054,6 +1066,10 @@ class Motor:
 
     def f_cancontainformids(self, e):
         return e.d.tipo == "ref" or any(self.f_cancontainformids(h) for h in e.hijos)
+
+    def f_getelementnativevalues(self, r, path):
+        e = r.ruta(path)
+        return self.f_getnativevalue(e) if e is not None else None
 
     def f_getnativevalue(self, e):
         return 0 if e.v is None else e.v

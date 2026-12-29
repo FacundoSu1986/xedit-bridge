@@ -235,7 +235,7 @@ El informe completo queda en `.bridge/<instancia>/work/patches/<run>/report.json
 | `xedit_compare` | Comparar los campos de dos versiones o dos registros del mismo tipo en una sesión. |
 | `xedit_snapshot_diff` | Ver qué plugins, textos y posiciones relativas cambiaron entre dos capturas. |
 | `xedit_dependencies` | Consultar los masters y los plugins dependientes directos e indirectos. |
-| `xedit_scan` | Recorrer el índice por contenedor, banderas, texto de campos y enlaces estables. |
+| `xedit_scan` | Recorrer el índice por contenedor, coordenadas exteriores, banderas, texto de campos y enlaces estables. |
 | `xedit_jobs` | Ver trabajos recientes y tiempos p50 y p95 de las llamadas completadas. |
 | `xedit_cancel_job` | Solicitar la cancelación del trabajo activo antes de publicar o recapturar. |
 | `xedit_result` | Recuperar por páginas una respuesta recortada, incluso tras reconectar el cliente. |
