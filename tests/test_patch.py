@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import tempfile
 import threading
@@ -695,7 +696,7 @@ class GateDeStaging(Base):
         for name in ("Skyrim.esm", "Update.esm"):
             target = self.data / name
             target.write_bytes(f"contenido {name}".encode("ascii"))
-            target.chmod(0o444)
+            os.chmod(target, 0o444)
         self.entries = {n: labgate.capture(self.data / n) for n in ("Skyrim.esm", "Update.esm")}
         self.profile = Profile(
             "Update.esm",
@@ -733,7 +734,7 @@ class GateDeStaging(Base):
 
     def test_insumo_modificado_rechaza(self):
         target = self.data / "Update.esm"
-        target.chmod(0o644)
+        os.chmod(target, 0o644)
         target.write_bytes(b"alterado")
         with self.assertRaises(labgate.IntegrityChanged):
             with labgate.patch_transaction(self.cfg, self.profile, self.data.parent / "i3"):
@@ -741,7 +742,7 @@ class GateDeStaging(Base):
 
     def test_insumo_faltante_rechaza(self):
         target = self.data / "Skyrim.esm"
-        target.chmod(0o644)
+        os.chmod(target, 0o644)
         target.unlink()
         with self.assertRaises(labgate.IntegrityChanged):
             with labgate.patch_transaction(self.cfg, self.profile, self.data.parent / "i4"):
@@ -753,7 +754,7 @@ class GateDeStaging(Base):
         with self.assertRaises(labgate.IntegrityChanged):
             with labgate.patch_transaction(self.cfg, self.profile, self.data.parent / "i5") as tx:
                 target = self.data / "Skyrim.esm"
-                target.chmod(0o644)
+                os.chmod(target, 0o644)
                 target.write_bytes(b"cambiado")
                 tx.poll()
 

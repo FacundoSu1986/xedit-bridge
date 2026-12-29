@@ -1,9 +1,8 @@
 """Fase 4: exportar la propuesta aprobada como ESP validado (CLI local).
 
-El flujo completo vive acá y solo se invoca desde ``bridge.py export``; el MCP
-sigue sin ofrecer ninguna herramienta de escritura. Cinco etapas, cada una con
-su verificación, y la publicación recién después de que las cuatro previas
-terminaron en verde:
+Este flujo de propuestas se invoca desde ``bridge.py export``. El MCP usa
+la revisión y confirmación de ``review.py`` y comparte la copia de trabajo
+y la publicación. La exportación local verifica cinco etapas:
 
 1. revalidar la aprobación (hash) y las entradas del snapshot (solo lectura);
 2. crear el ESP en una sesión propia con ``FileWriteToStream`` y kill controlado;
@@ -176,14 +175,14 @@ class Staging:
     def _copy(self, name: str) -> dict:
         target = self.data / name
         shutil.copy2(self.base.data_path / name, target)
-        target.chmod(stat.S_IREAD)
+        os.chmod(target, stat.S_IREAD)
         return labgate.capture(target)
 
     def add(self, source: Path, name: str) -> list[str]:
         """Sumar el parche recién creado al final del orden. Devuelve sus masters."""
         target = self.data / name
         shutil.copyfile(source, target)
-        target.chmod(stat.S_IREAD)
+        os.chmod(target, stat.S_IREAD)
         parents = admission.masters(target)
         known = {n.lower(): n for n in self.order}
         missing = [n for n in parents if n.lower() not in known]

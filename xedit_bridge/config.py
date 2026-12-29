@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO
 
-from . import labgate
+from . import fsx, labgate
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "config.json"
@@ -80,9 +80,7 @@ class PendingFiles:
                 if stat.S_ISDIR(current.st_mode):
                     path.rmdir()
                 elif current.st_nlink == 1:
-                    if current.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
-                        path.chmod(stat.S_IWRITE)
-                    path.unlink()
+                    fsx.unlink_copy(path, original)
             except FileNotFoundError:
                 continue
             except (OSError, labgate.IntegrityChanged) as exc:

@@ -1,8 +1,6 @@
 """Mantenimiento explícito de las copias locales. Solo se invoca desde la consola."""
 
-import os
 import re
-import stat
 import uuid
 from collections.abc import Callable
 from contextlib import contextmanager
@@ -159,19 +157,7 @@ def _clear(folder: Path, allowed: set[str], directories: set[str], apply: bool) 
                 labgate.physical(item)
                 if labgate.signature(item) != files[item]:
                     raise labgate.IntegrityChanged("La copia cambió durante la limpieza")
-                attributes = item.stat()
-                readonly = (
-                    getattr(attributes, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY
-                )
-                if readonly:
-                    item.chmod(stat.S_IWRITE)
-                try:
-                    item.unlink()
-                except OSError:
-                    labgate.physical(item)
-                    if readonly and item.exists() and os.path.samestat(attributes, item.stat()):
-                        item.chmod(stat.S_IREAD)
-                    raise
+                fsx.unlink_copy(item, item.stat())
             for directory in reversed(dirs):
                 labgate.physical(directory)
                 directory.rmdir()
@@ -287,11 +273,7 @@ def _staging(folder: Path, apply: bool) -> int:
     """Copia del orden de carga que dejó una exportación interrumpida."""
     data = folder / "Data"
     with _exclusive(data):
-        labgate.physical(data)
-        size = sum(p.stat().st_size for p in data.rglob("*") if p.is_file())
-        if apply:
-            fsx.remove_tree(data)
-    return size
+        return fsx.remove_tree(data, apply=apply)
 
 
 def _history(cfg: config.Config, keep: int, apply: bool, report: dict) -> None:
