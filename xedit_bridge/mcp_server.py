@@ -422,9 +422,82 @@ REFRESH_TOOL = _tool(
     timeout=False,
 )
 
+_PAGED = frozenset(
+    "xedit_query xedit_scan xedit_record xedit_element xedit_schema "
+    "xedit_conflict xedit_conflicts xedit_references".split()
+)
+_READ_ARGS = {"ident": _IDENT, "plugin": _VERSION, "profile": _PROFILE}
+TOOLS += [
+    _tool(
+        "xedit_capabilities",
+        "Get supported queries, patch operations, permissions and concrete limits. "
+        "Use xedit_schema for the current engine definitions.",
+        {},
+        timeout=False,
+    ),
+    _tool(
+        "xedit_resolve",
+        "Resolve a record key or FormID to its origin, version and winner. "
+        "EditorIDs return distinct candidates when ambiguous. Never guess between candidates.",
+        _READ_ARGS,
+        ("ident",),
+    ),
+    _tool(
+        "xedit_schema",
+        "Without ident, list available engine record definitions, optionally by signature. "
+        "With ident and optional path, read present children, types, options, flags and links. "
+        "Source constraints are partial and explicitly separate from runtime observations.",
+        {
+            **_READ_ARGS,
+            "signature": _SIGNATURE,
+            "path": _S,
+            "max_children": _count(200, ops_mod.LIMIT_RANGE),
+        },
+    ),
+    _tool(
+        "xedit_scan",
+        "Scan the file record index including exterior cells, placed references, "
+        "dialog responses and other nested records. Returns parent keys and effective winners.",
+        {
+            "signature": _SIGNATURE,
+            "plugin": _VERSION,
+            "fields": _FIELDS,
+            "limit": _LIMIT,
+            "parent": {**_S, "description": "parent key like Skyrim.esm:000123"},
+            "edid_contains": _S,
+            "name_contains": _S,
+            "profile": _PROFILE,
+        },
+    ),
+]
+for _item in TOOLS:
+    _props = _item["inputSchema"]["properties"]
+    if "profile" in _props:
+        _props["snapshot_id"] = _SNAPSHOT
+    if _item["name"] in _PAGED:
+        _props.update(
+            offset=_OFFSET,
+            cursor={
+                **_S,
+                "description": "Repeat the same query with next_cursor, omitting offset. Pins snapshot.",
+            },
+        )
+    if _item["name"] == "xedit_references":
+        _props["direction"] = {
+            "type": "string",
+            "enum": ["incoming", "outgoing"],
+            "default": "incoming",
+        }
+        _item["description"] = (
+            "Incoming references to a record or outgoing links of the selected version. Supports pagination."
+        )
+    if _item["name"] == "xedit_record":
+        _item["description"] = (
+            "Read a record with reusable field paths. Follow next_cursor when tree_truncated is true."
+        )
 _SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in [*TOOLS, *WRITE_TOOLS, REFRESH_TOOL]}
 _NEEDS_PERMISSION = frozenset(tool["name"] for tool in WRITE_TOOLS)
-_IMMEDIATE = frozenset({"xedit_status", "xedit_job", "xedit_patch_details"})
+_IMMEDIATE = frozenset({"xedit_status", "xedit_capabilities", "xedit_job", "xedit_patch_details"})
 
 
 def _json(payload: dict[str, Any]) -> str:
@@ -601,6 +674,88 @@ def _fields_arg(args: dict[str, Any]) -> list[tuple[str, str]]:
     return [(f, f) for f in fields]
 
 
+def _cursor(name: str, args: dict, snapshot_id: str, offset: int) -> str:
+    # El cursor sirve para detectar mezclas de páginas. Los permisos se validan aparte.
+    requested = {
+        k: v
+        for k, v in args.items()
+        if k not in ("cursor", "offset", "profile", "snapshot_id", "timeout")
+    }
+    return f"{snapshot_id}.{offset}." + review.fingerprint([name, requested, snapshot_id, offset])
+
+
+def _page_args(name: str, args: dict) -> dict:
+    if "profile" in args and "snapshot_id" in args and args["profile"] != args["snapshot_id"]:
+        raise ValueError("profile and snapshot_id disagree")
+    if name not in _PAGED or "cursor" not in args:
+        return args
+    cursor = _str_arg(args, "cursor") or ""
+    if "offset" in args or not re.fullmatch(r"[a-f0-9]{16}\.[0-9]{1,9}\.[a-f0-9]{64}", cursor):
+        raise review.Problem("INVALID_CURSOR", "Pass a next_cursor without offset")
+    sid, pos, _ = cursor.split(".")
+    if (
+        any(args.get(key, sid) != sid for key in ("snapshot_id", "profile"))
+        or _cursor(name, args, sid, int(pos)) != cursor
+    ):
+        raise review.Problem(
+            "INVALID_CURSOR", "The cursor belongs to a different query or snapshot"
+        )
+    return {**args, "snapshot_id": sid, "offset": int(pos)}
+
+
+def _describe_page(name: str, args: dict, data: dict) -> None:
+    if name in _PAGED and data.get("next_offset") is not None and data.get("snapshot_id"):
+        data["next_cursor"] = _cursor(name, args, data["snapshot_id"], data["next_offset"])
+
+
+def capabilities(cfg: cfgmod.Config) -> dict:
+    from . import admission, labgate
+
+    status = cfg.status()
+    sid = status["last_snapshot"]
+    prof = admission.snapshot_for(cfg, sid) if sid else None
+    return {
+        "version": __version__,
+        "engine": status["engine"],
+        "engine_sha256": labgate.ENGINE_SHA,
+        "game": cfg.game,
+        "permissions": status["permissions"],
+        "snapshot_id": sid,
+        "language": prof.language if prof else None,
+        "plugins": len(prof.plugins) if prof else 0,
+        "missing_strings": prof.missing_strings if prof else [],
+        "record_definitions": "xedit_schema",
+        "scan": "file_record_index",
+        "references": ["incoming", "outgoing"],
+        "patch": {
+            "operations": list(authoring.OPS),
+            "edits": list(authoring.ACTIONS),
+            "cannot_create_standalone": sorted(authoring.NOT_CREATABLE),
+            "requires_preview": True,
+            "preview_ttl_s": review.TTL_S,
+        },
+        "limits": {
+            "timeout_s": cfg.max_timeout,
+            "max_nodes": ops_mod.NODES_RANGE[1],
+            "page_size": ops_mod.LIMIT_RANGE[1],
+            "fields": ops_mod.MAX_FIELDS,
+            "patch_records": authoring.MAX_RECORDS,
+            "edits": authoring.MAX_EDITS,
+            "edit_text_chars": authoring.MAX_VALUE,
+            "response_chars": cfg.max_response_chars,
+        },
+        "unsupported": [
+            "arbitrary_scripts",
+            "in_place_edit",
+            "delete_record",
+            "external_assets",
+            "activate_mods",
+            "gameplay_validation",
+            "generic_gui_control",
+        ],
+    }
+
+
 class Job:
     """Una operación del motor que puede durar más que la paciencia del cliente."""
 
@@ -736,7 +891,7 @@ class Server:
                     "creating patches is not enabled. Use bridge.py enable-ai locally.",
                     "PERMISSION_DENIED",
                 )
-            return self._dispatch(name, _check_args(name, args), progress)
+            return self._dispatch(name, _page_args(name, _check_args(name, args)), progress)
         except review.Problem as exc:
             return _error_result(str(exc), exc.code)
         except (OSError, RuntimeError) as exc:
@@ -753,8 +908,12 @@ class Server:
             return _str_arg(args, key)
 
         def reply(result: RunResult, max_chars: int | None = None) -> dict[str, Any]:
+            if result.ok:
+                _describe_page(name, args, result.data)
             return _text_result(result, cfg, max_chars=max_chars)
 
+        if name == "xedit_capabilities":
+            return reply(RunResult(True, data=capabilities(cfg)))
         if name == "xedit_status":
             return reply(RunResult(ok=True, data=cfg.status()))
         if name == "xedit_job":
@@ -790,15 +949,38 @@ class Server:
                     progress=progress,
                 )
             )
-        profile = text("profile")
+        profile = text("snapshot_id") or text("profile")
+        offset = _int_arg(args, "offset", 0)
+        if name == "xedit_resolve":
+            return reply(
+                ops.resolve(
+                    text("ident") or "", plugin=text("plugin"), profile=profile, timeout=timeout
+                )
+            )
+        if name == "xedit_schema":
+            return reply(
+                ops.schema(
+                    ident=text("ident"),
+                    signature=text("signature"),
+                    plugin=text("plugin"),
+                    path=text("path"),
+                    max_children=_int_arg(args, "max_children", 200),
+                    offset=offset,
+                    profile=profile,
+                    timeout=timeout,
+                ),
+                authoring.MAX_VALUE,
+            )
         if name == "xedit_plugins":
             return reply(ops.plugins(profile, timeout=timeout))
         if name == "xedit_plugin_contents":
             return reply(ops.contents(text("plugin") or "", profile=profile, timeout=timeout))
-        if name == "xedit_query":
+        if name in ("xedit_query", "xedit_scan"):
             return reply(
                 ops.query(
-                    text("signature") or "",
+                    text("signature") or ("*" if name == "xedit_scan" else ""),
+                    indexed=name == "xedit_scan",
+                    parent=text("parent"),
                     plugin=text("plugin"),
                     edid_contains=text("edid_contains"),
                     name_contains=text("name_contains"),
@@ -813,6 +995,7 @@ class Server:
             return reply(
                 ops.record(
                     text("ident") or "",
+                    offset=offset,
                     plugin=text("plugin"),
                     max_nodes=_int_arg(args, "max_nodes", 400),
                     profile=profile,
@@ -823,6 +1006,7 @@ class Server:
             return reply(
                 ops.element(
                     text("ident") or "",
+                    offset=offset,
                     path=text("path"),
                     plugin=text("plugin"),
                     max_children=_int_arg(args, "max_children", 200),
@@ -836,6 +1020,8 @@ class Server:
             return reply(
                 ops.references(
                     text("ident") or "",
+                    offset=offset,
+                    direction=text("direction") or "incoming",
                     plugin=text("plugin"),
                     limit=_int_arg(args, "limit", 100),
                     profile=profile,
@@ -855,6 +1041,7 @@ class Server:
             return reply(
                 ops.conflict(
                     text("ident") or "",
+                    offset=offset,
                     plugin=text("plugin"),
                     fields=_fields_arg(args),
                     max_nodes=_int_arg(args, "max_nodes", 400),

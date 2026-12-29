@@ -204,13 +204,17 @@ El informe completo queda en `.bridge/<instancia>/work/patches/<run>/report.json
 | Herramienta | Uso |
 | --- | --- |
 | `xedit_status` | Por dónde empezar: copias disponibles y si se pueden crear parches. |
+| `xedit_capabilities` | Identificar el motor, los permisos, el idioma y los límites de cada operación. |
+| `xedit_resolve` | Buscar por FormID o EditorID y separar coincidencias ambiguas. |
+| `xedit_schema` | Enumerar firmas, consultar opciones y distinguir definiciones documentadas de campos presentes. |
+| `xedit_scan` | Recorrer el índice completo, con filtro opcional por celda, mundo o diálogo contenedor. |
 | `xedit_job` | Esperar el resultado de una operación larga. |
 | `xedit_plugins` | Orden de carga: posición, masters, marcas y cantidad de registros. |
 | `xedit_plugin_contents` | Autor, masters y tipos de registro de un plugin. |
 | `xedit_query` | Buscar registros por tipo, EditorID o nombre, con los campos pedidos. |
 | `xedit_record` | Leer un registro completo con la ruta de cada campo. |
 | `xedit_element` | Un campo en detalle: valor entero, opciones, marcas y enlace. |
-| `xedit_references` | Qué registros usan a otro. |
+| `xedit_references` | Referencias entrantes de una identidad y salientes de una versión, con paginación. |
 | `xedit_check` | *Check for Errors* de un plugin. |
 | `xedit_conflict` | Todas las versiones de un registro, ganador y diferencias. |
 | `xedit_conflicts` | Registros de un tipo que cambian varios plugins. |

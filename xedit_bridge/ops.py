@@ -109,7 +109,7 @@ def _signature(value: str) -> str:
 #: Claves propias del informe: un campo con ese nombre las pisaría.
 RESERVED_FIELDS = frozenset(
     "absent count deleted edid file formid identical_to_master is_master is_winner level "
-    "load_order master_file override_count sig winner_file record_key origin_file local_id".split()
+    "load_order master_file override_count sig winner_file record_key origin_file local_id wins parents injected".split()
 )
 
 
@@ -246,7 +246,7 @@ class Ops:
         return self.bridge.run(pascal.body_selftest(), self._profile(profile), timeout)
 
     def plugins(self, profile: str | None = None, timeout: int | None = None) -> RunResult:
-        return self.bridge.run(pascal.body_plugins(), self._profile(profile), timeout)
+        return self._run(pascal.body_plugins(), self._profile(profile), timeout)
 
     def query(
         self,
@@ -259,10 +259,18 @@ class Ops:
         timeout: int | None = None,
         name_contains: str | None = None,
         offset: int = 0,
+        indexed: bool = False,
+        parent: str | None = None,
     ) -> RunResult:
         """Records of one type. Without a plugin, the winning ones of the whole load order."""
         try:
-            sig = _signature(signature)
+            sig = "*" if indexed and signature == "*" else _signature(signature)
+            ancestor = None
+            if parent is not None:
+                own, kind, value = parse_ident(parent, None)
+                if not own or kind != "formid":
+                    raise ValueError("parent requires Plugin.esp:localID")
+                ancestor = (own, kind, value)
             limit = _bounded("limit", limit, LIMIT_RANGE)
             offset = _bounded("offset", offset, OFFSET_RANGE)
             edid_contains = _text("edid_contains", edid_contains, MAX_IDENT)
@@ -275,13 +283,17 @@ class Ops:
                 target = prof.target  # Una admisión existe para auditar su objetivo.
         except ValueError as exc:
             return RunResult(ok=False, error=str(exc))
-        body = pascal.body_query(sig, target, edid_contains, limit, fields, name_contains, offset)
+        body = pascal.body_query(
+            sig, target, edid_contains, limit, fields, name_contains, offset, indexed, ancestor
+        )
         return self._paged(self._run(body, prof, timeout), offset)
 
     @staticmethod
     def _paged(result: RunResult, offset: int) -> RunResult:
         if result.ok and result.data.get("truncated"):
-            result.data["next_offset"] = offset + int(result.data.get("count") or 0)
+            count = int(result.data.get("page_count", result.data.get("count")) or 0)
+            if count:
+                result.data["next_offset"] = offset + count
         return result
 
     def contents(
@@ -305,18 +317,20 @@ class Ops:
         max_nodes: int = 400,
         profile: str | None = None,
         timeout: int | None = None,
+        offset: int = 0,
     ) -> RunResult:
         """Full element tree of one record: the plugin's version or the winning one."""
         try:
+            offset = _bounded("offset", offset, OFFSET_RANGE)
             max_nodes = _bounded("max_nodes", max_nodes, NODES_RANGE)
             at = self._locate(ident, plugin, profile)
         except ValueError as exc:
             return RunResult(ok=False, error=str(exc))
-        body = pascal.body_record(at.value, at.kind, at.plugin, max_nodes, at.version)
+        body = pascal.body_record(at.value, at.kind, at.plugin, max_nodes, at.version, offset)
         result = self._run(body, at.prof, timeout)
         for item in result.data.get("record") or []:
             self._note_version(item)
-        return result
+        return self._paged(result, offset)
 
     @staticmethod
     def _note_version(item: dict) -> None:
@@ -353,17 +367,59 @@ class Ops:
         max_children: int = 200,
         profile: str | None = None,
         timeout: int | None = None,
+        offset: int = 0,
     ) -> RunResult:
         """One element of a record: value, accepted options, flags, link and children."""
         try:
+            offset = _bounded("offset", offset, OFFSET_RANGE)
             max_children = _bounded("max_children", max_children, LIMIT_RANGE)
             path = _path(path)
             at = self._locate(ident, plugin, profile)
         except ValueError as exc:
             return RunResult(ok=False, error=str(exc))
-        body = pascal.body_element(at.value, at.kind, at.plugin, path, max_children, at.version)
+        body = pascal.body_element(
+            at.value, at.kind, at.plugin, path, max_children, at.version, offset
+        )
         result = self._run(body, at.prof, timeout)
         self._note_version(result.data)
+        return self._paged(result, offset)
+
+    def resolve(
+        self,
+        ident: str,
+        plugin: str | None = None,
+        profile: str | None = None,
+        timeout: int | None = None,
+    ) -> RunResult:
+        at = self._locate(ident, plugin, profile)
+        return self._run(
+            pascal.body_resolve(at.value, at.kind, at.plugin, at.version), at.prof, timeout
+        )
+
+    def schema(
+        self,
+        ident: str | None = None,
+        path: str | None = None,
+        signature: str | None = None,
+        plugin: str | None = None,
+        profile: str | None = None,
+        timeout: int | None = None,
+        max_children: int = 200,
+        offset: int = 0,
+    ) -> RunResult:
+        from . import schema
+
+        if ident is not None:
+            if signature is not None:
+                raise ValueError("Pass ident or signature, not both")
+            result = self.element(ident, path, plugin, max_children, profile, timeout, offset)
+        else:
+            if path is not None or plugin or offset:
+                raise ValueError("path, plugin and offset require ident")
+            sig = _signature(signature) if signature is not None else ""
+            result = self._run(pascal.body_definitions(sig), self._profile(profile), timeout)
+        if result.ok:
+            schema.describe(result.data)
         return result
 
     def references(
@@ -373,9 +429,14 @@ class Ops:
         limit: int = 100,
         profile: str | None = None,
         timeout: int | None = None,
+        offset: int = 0,
+        direction: str = "incoming",
     ) -> RunResult:
         """Records that use this one."""
         try:
+            offset = _bounded("offset", offset, OFFSET_RANGE)
+            if direction not in ("incoming", "outgoing"):
+                raise ValueError("direction must be incoming or outgoing")
             limit = _bounded("limit", limit, LIMIT_RANGE)
             at = self._locate(ident, plugin, profile)
         except ValueError as exc:
@@ -385,12 +446,14 @@ class Ops:
         # El motor antepone la ruta tal cual al nombre del archivo: 'r' es un prefijo.
         folder = self.cfg.work_dir / "refcache"
         self._tidy_cache(folder, 30 * 86400)
-        body = pascal.body_references(at.value, at.kind, at.plugin, limit)
+        body = pascal.body_references(
+            at.value, at.kind, at.plugin, limit, at.version, offset, direction
+        )
         result = self._run(body, at.prof, timeout, cache=folder / "r")
         if not result.ok:
             # Una sesión interrumpida puede dejar un archivo a medias.
             self._tidy_cache(folder, 0)
-        return result
+        return self._paged(result, offset)
 
     @staticmethod
     def _tidy_cache(folder, older_than: float) -> None:
@@ -440,21 +503,25 @@ class Ops:
         profile: str | None = None,
         snapshot_id: str | None = None,
         timeout: int | None = None,
+        offset: int = 0,
     ) -> RunResult:
         """Override chain + winner + per-field diff for one record."""
         try:
+            offset = _bounded("offset", offset, OFFSET_RANGE)
             max_nodes = _bounded("max_nodes", max_nodes, NODES_RANGE)
             fields = _validate_fields(fields)
             at = self._locate(ident, plugin, profile, snapshot_id)
         except ValueError as exc:
             return RunResult(ok=False, error=str(exc))
-        body = pascal.body_conflict(at.value, at.kind, at.plugin, fields, max_nodes, at.version)
+        body = pascal.body_conflict(
+            at.value, at.kind, at.plugin, fields, max_nodes, at.version, offset
+        )
         result = self._run(body, at.prof, timeout)
         if result.ok and isinstance(result.data.get("versions"), list):
             paths = [path for _key, path in fields]
             result.data["diff"] = diff_versions(result.data["versions"], paths)
             result.data["fields"] = paths
-        return result
+        return self._paged(result, offset)
 
     def conflicts(
         self,

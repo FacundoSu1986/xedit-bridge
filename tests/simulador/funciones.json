@@ -144,6 +144,9 @@
   "GetNativeValue": [
    1
   ],
+  "GetRecordDefNames": [
+   1
+  ],
   "GroupBySignature": [
    2
   ],
@@ -152,6 +155,12 @@
   ],
   "HasMaster": [
    2
+  ],
+  "IsEditable": [
+   1
+  ],
+  "IsInjected": [
+   1
   ],
   "IsSorted": [
    1
@@ -200,6 +209,12 @@
   ],
   "ReferencedByIndex": [
    2
+  ],
+  "ReferencesByIndex": [
+   2
+  ],
+  "ReferencesCount": [
+   1
   ],
   "Remove": [
    1

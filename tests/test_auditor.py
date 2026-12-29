@@ -118,6 +118,10 @@ COMANDOS_DE_CONSOLA = {
 
 HERRAMIENTAS_MCP = {
     "xedit_status",
+    "xedit_capabilities",
+    "xedit_schema",
+    "xedit_resolve",
+    "xedit_scan",
     "xedit_patch_preview",
     "xedit_patch_details",
     "xedit_job",

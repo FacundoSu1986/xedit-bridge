@@ -97,6 +97,9 @@ class Transporte(unittest.TestCase):
 
 class Servidor(unittest.TestCase):
     OPERACIONES = {
+        "xedit_resolve": ("resolve", {"ident": "Prueba.esp:000804"}),
+        "xedit_scan": ("query", {}),
+        "xedit_schema": ("schema", {}),
         "xedit_patch_preview": (
             "patch",
             {"name": "A.esp", "records": [{"record": "IronSword", "from": "Skyrim.esm"}]},
@@ -133,12 +136,14 @@ class Servidor(unittest.TestCase):
             }
             self.assertEqual(
                 set(herramientas),
-                set(self.OPERACIONES) | {"xedit_status", "xedit_job", "xedit_patch_details"},
+                set(self.OPERACIONES)
+                | {"xedit_status", "xedit_job", "xedit_capabilities", "xedit_patch_details"},
             )
             self.assertNotIn("timeout", herramientas["xedit_status"])
             for nombre, (metodo, argumentos) in self.OPERACIONES.items():
                 with self.subTest(nombre=nombre):
                     operacion = getattr(self.servidor.ops, metodo)
+                    operacion.reset_mock()
                     operacion.return_value = RunResult(True)
                     campo = herramientas[nombre]["timeout"]
                     self.assertEqual((campo["minimum"], campo["maximum"]), (5, 83))

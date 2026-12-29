@@ -188,6 +188,12 @@ ESQUEMA: dict[str, tuple[Def, ...]] = {
         valor("NAM1 - Created Object Count", "entero", "NAM1"),
     ),
     "CELL": (EDID, FULL),
+    "WRLD": (EDID, FULL),
+    "DIAL": (EDID, FULL),
+    "INFO": (EDID, valor("NAM1 - Response Text", "lstring", "NAM1")),
+    "REFR": (EDID, valor("NAME - Base", "ref", "NAME")),
+    "ACHR": (EDID, valor("NAME - Base", "ref", "NAME", firmas=("NPC_",))),
+    "NAVM": (EDID,),
 }
 CABECERA_REGISTRO = estructura(
     "Record Header",
@@ -437,6 +443,7 @@ class Registro(Elemento):
         self.archivo = archivo
         self.firma = firma
         self.identidad = identidad
+        self.contenedores: list[tuple[str, int]] = []
         self.eliminado = False
         definicion = Def(firma, "registro", firma, miembros=(CABECERA_REGISTRO, *ESQUEMA[firma]))
         super().__init__(definicion, None, self)
@@ -471,7 +478,9 @@ class Grupo:
 
     @property
     def hijos(self) -> list:
-        registros = [r for r in self.archivo.registros if r.firma == self.firma]
+        registros = [
+            r for r in self.archivo.registros if r.firma == self.firma and not r.contenedores
+        ]
         if self.firma == "CELL" and not self.etiqueta:
             # Las celdas interiores están dos niveles más abajo (bloque y sub-bloque).
             return [Grupo(self.archivo, "CELL", "bloque")] if registros else []
@@ -502,7 +511,7 @@ class Archivo:
 
     @property
     def hijos(self) -> list:
-        firmas = dict.fromkeys(r.firma for r in self.registros)
+        firmas = dict.fromkeys(r.firma for r in self.registros if not r.contenedores)
         return [self.cabecera, *(Grupo(self, f) for f in firmas)]
 
     def propio(self, identidad: tuple[str, int]) -> Registro | None:
@@ -525,7 +534,8 @@ class Archivo:
         contenido = {
             "cabecera": self.cabecera.guardar(),
             "registros": [
-                [r.firma, list(r.identidad), r.eliminado, r.guardar()] for r in self.registros
+                [r.firma, list(r.identidad), r.eliminado, r.guardar(), r.contenedores]
+                for r in self.registros
             ],
         }
         cabeza = struct.pack("<4sIIIIHH", b"TES4", len(sub), marcas, 0, 0, 44, 0)
@@ -562,8 +572,9 @@ class Modelo:
             if crudo[fin : fin + 1] == b"{":
                 contenido = json.loads(crudo[fin:])
                 a.cabecera.cargar(contenido["cabecera"])
-                for firma, identidad, eliminado, arbol in contenido["registros"]:
+                for firma, identidad, eliminado, arbol, padres in contenido["registros"]:
                     r = a.nuevo(firma, identidad[1], identidad[0])
+                    r.contenedores = [tuple(p) for p in padres]
                     r.eliminado = eliminado
                     r.cargar(arbol)
         return modelo
@@ -776,11 +787,24 @@ class Motor:
 
     def f_groupbysignature(self, a, firma):
         return {
-            "r": self.ref(Grupo(a, firma) if any(r.firma == firma for r in a.registros) else None)
+            "r": self.ref(
+                Grupo(a, firma)
+                if any(r.firma == firma and not r.contenedores for r in a.registros)
+                else None
+            )
         }
 
     def f_childrenof(self, g):
-        return {"r": None}
+        return {"r": self.ref(getattr(g, "contenedor", None))}
+
+    def f_getrecorddefnames(self, sl):
+        return {"r": None, "sl": [f"{k} - Tipo simulado {k}" for k in ESQUEMA]}
+
+    def f_iseditable(self, e):
+        return bool(e.dueno and e.dueno.archivo.editable)
+
+    def f_isinjected(self, r):
+        return r.identidad[0] != self.m.cadena(r.identidad)[0].archivo.nombre
 
     def f_grouplabel(self, g):
         return int.from_bytes(g.firma.encode("ascii"), "little")
@@ -859,6 +883,18 @@ class Motor:
             if r.identidad in [v for e in x.hijos[1:] for v in e.referencias()]
         ]
 
+    def _salientes(self, r):
+        assert r.archivo.nombre in self.m.referencias_listas
+        return [
+            self.m.buscar(v) for v in dict.fromkeys(v for e in r.hijos[1:] for v in e.referencias())
+        ]
+
+    def f_referencescount(self, r):
+        return len(self._salientes(r))
+
+    def f_referencesbyindex(self, r, i):
+        return {"r": self.ref(self._salientes(r)[i])}
+
     def f_referencedbycount(self, r):
         return len(self._apuntan(r))
 
@@ -929,6 +965,14 @@ class Motor:
         return a is not None and a is b
 
     def f_getcontainer(self, e):
+        if isinstance(e, Registro) and e.contenedores:
+            grupo = None
+            for clave in reversed(e.contenedores):
+                g = Grupo(e.archivo, e.firma)
+                g.contenedor = self.m.buscar(clave)
+                g.padre = grupo
+                grupo = g
+            return {"r": self.ref(grupo)}
         return {"r": self.ref(e.padre)}
 
     def f_geteditvalue(self, e):

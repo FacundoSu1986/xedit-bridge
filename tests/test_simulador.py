@@ -32,6 +32,13 @@ def programas():
         "record_version": pascal.body_record(*formid, 10, "Armas.esp"),
         "element": pascal.body_element(*formid, "DNAM - Data\\Flags"),
         "references": pascal.body_references(*formid),
+        "outgoing": pascal.body_references(*formid, direction="outgoing"),
+        "resolve": pascal.body_resolve(*formid),
+        "resolve_edid": pascal.body_resolve("IronSword", "edid", None),
+        "schema": pascal.body_definitions(),
+        "scan": pascal.body_query(
+            "REFR", None, indexed=True, parent=("Skyrim.esm", "formid", "1234")
+        ),
         "conflict": pascal.body_conflict(*formid, CAMPOS, 10),
         "conflicts": pascal.body_conflicts_scan("WEAP", None, 10, CAMPOS, True, 1),
         "patch_create": pascal.body_patch_create(

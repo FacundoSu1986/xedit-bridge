@@ -374,7 +374,7 @@ begin
 end;
 
 { 'p' is the path relative to the record: it can be used as is in 'fields' or edits. }
-procedure XB_Dump(e: IInterface; const rel: string; arr: TJsonArray; var count: Integer; maxn: Integer);
+procedure XB_DumpPage(e: IInterface; const rel: string; arr: TJsonArray; var skip, count: Integer; maxn: Integer);
 var
   i: Integer;
   it: TJsonObject;
@@ -386,33 +386,47 @@ begin
     XB_R.B['tree_truncated'] := True;
     Exit;
   end;
-  it := arr.AddObject;
-  it.S['p'] := rel;
-  try
-    it.S['n'] := Name(e);
-  except
-    it.S['n'] := '';
-  end;
-  try
-    v := GetEditValue(e);
-  except
-    v := '';
-  end;
-  it.S['v'] := v;
-  if Pos('[', v) > 0 then
-    if Assigned(LinksTo(e)) then it.B['reference'] := True;
-  Inc(count);
   isList := XB_IsList(e);
-  if isList then it.B['sorted'] := IsSorted(e);
+  if skip > 0 then
+    Dec(skip)
+  else begin
+    it := arr.AddObject;
+    it.S['p'] := rel;
+    try
+      it.S['n'] := Name(e);
+    except
+      it.S['n'] := '';
+    end;
+    try
+      v := GetEditValue(e);
+    except
+      v := '';
+    end;
+    it.S['v'] := v;
+    if Pos('[', v) > 0 then
+      if Assigned(LinksTo(e)) then it.B['reference'] := True;
+    Inc(count);
+    if isList then it.B['sorted'] := IsSorted(e);
+  end;
   for i := 0 to ElementCount(e) - 1 do begin
     c := ElementByIndex(e, i);
     if Assigned(c) then begin
       seg := XB_Seg(e, c, i, isList);
       if rel <> '' then
         seg := rel + '\' + seg;
-      XB_Dump(c, seg, arr, count, maxn);
+      XB_DumpPage(c, seg, arr, skip, count, maxn);
+      if count >= maxn then
+        if XB_R.B['tree_truncated'] then Exit;
     end;
   end;
+end;
+
+procedure XB_Dump(e: IInterface; const rel: string; arr: TJsonArray; var count: Integer; maxn: Integer);
+var
+  skip: Integer;
+begin
+  skip := 0;
+  XB_DumpPage(e, rel, arr, skip, count, maxn);
 end;
 
 procedure XB_DumpAll(e: IInterface; arr: TJsonArray; maxn: Integer);
@@ -517,23 +531,81 @@ begin
     Result := Pos(nameFilter, XB_Lower(GetElementEditValues(e, 'FULL'))) > 0;
 end;
 
-{ Walks a signature group, descending into block/sub-block groups (interior
-  cells live two levels down). 'filter' and 'nameFilter' are lower-case
-  substrings matched against the EditorID and the in-game name. With winners,
-  only the version of each record that wins in the load order is listed. }
-procedure XB_WalkGroup(aGroup: IInterface; const sig, filter, nameFilter, fields: string;
-  winners: Boolean; arr: TJsonArray; var skip, n: Integer; limit: Integer);
+{ A record can be nested under a CELL, WRLD or DIAL. An exterior
+  block may repeat the world and subgroups may repeat the cell. }
+function XB_InParent(r: IInterface; const wanted: string; dest: TJsonArray): Boolean;
 var
-  i: Integer;
+  g, parent: IInterface;
+  depth: Integer;
+  hx, last: string;
+  it: TJsonObject;
+begin
+  Result := wanted = '';
+  depth := 0;
+  last := '';
+  g := GetContainer(r);
+  while Assigned(g) do begin
+    if Equals(g, GetFile(r)) then Exit;
+    if depth >= 16 then begin
+      XB_Fail('too many nested groups');
+      Exit;
+    end;
+    if Signature(g) = 'GRUP' then begin
+      parent := ChildrenOf(g);
+      if Assigned(parent) then begin
+        hx := IntToHex(GetLoadOrderFormID(parent), 8);
+        if hx <> last then begin
+          last := hx;
+          if XB_Same(hx, wanted) then Result := True;
+          if Assigned(dest) then begin
+            it := dest.AddObject;
+            XB_Identity(parent, it);
+            it.S['sig'] := Signature(parent);
+            it.S['formid'] := hx;
+          end;
+        end;
+      end;
+    end;
+    g := GetContainer(g);
+    Inc(depth);
+  end;
+end;
+
+procedure XB_Row(r: IInterface; it: TJsonObject);
+begin
+  it.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
+  XB_Identity(r, it);
+  it.S['sig'] := Signature(r);
+  it.S['edid'] := XB_Edid(r);
+  it.S['file'] := GetFileName(GetFile(r));
+  it.B['wins'] := IsWinningOverride(r);
+  it.B['injected'] := IsInjected(r);
+  if GetIsDeleted(r) then it.B['deleted'] := True;
+  XB_InParent(r, '', it.A['parents']);
+end;
+
+{ For top-level groups use direct lookup. For nested signatures scan
+  IwbFile.Records instead of assuming a group of the same name exists. }
+procedure XB_WalkGroup(aGroup: IInterface; const sig, filter, nameFilter, fields, parentID: string;
+  indexed, winners: Boolean; arr: TJsonArray; var skip, n: Integer; limit: Integer);
+var
+  i, total: Integer;
   r: IInterface;
   it: TJsonObject;
   s: string;
   take: Boolean;
 begin
   if not Assigned(aGroup) then Exit;
-  for i := 0 to ElementCount(aGroup) - 1 do begin
+  if indexed then
+    total := RecordCount(aGroup)
+  else
+    total := ElementCount(aGroup);
+  for i := 0 to total - 1 do begin
     if XB_R.B['truncated'] then Exit;
-    r := ElementByIndex(aGroup, i);
+    if indexed then
+      r := RecordByIndex(aGroup, i)
+    else
+      r := ElementByIndex(aGroup, i);
     s := '';
     if Assigned(r) then begin
       try
@@ -542,10 +614,12 @@ begin
         s := '';
       end;
     end;
-    if s = sig then begin
+    if (s = sig) or ((sig = '*') and (s <> '') and (s <> 'GRUP') and (s <> 'TES4')) then begin
       take := True;
       if winners then
         take := IsWinningOverride(r);
+      if take and (parentID <> '') then
+        take := XB_InParent(r, parentID, nil);
       if take then
         take := XB_Matches(r, filter, nameFilter);
       if take then begin
@@ -555,20 +629,14 @@ begin
           XB_R.B['truncated'] := True
         else begin
           it := arr.AddObject;
-          it.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
-          XB_Identity(r, it);
-          it.S['sig'] := s;
-          it.S['edid'] := XB_Edid(r);
-          it.S['file'] := GetFileName(GetFile(r));
-          if GetIsDeleted(r) then
-            it.B['deleted'] := True;
+          XB_Row(r, it);
           XB_FillFields(r, fields, it);
           Inc(n);
         end;
       end;
     end else begin
       if s = 'GRUP' then
-        XB_WalkGroup(r, sig, filter, nameFilter, fields, winners, arr, skip, n, limit);
+        XB_WalkGroup(r, sig, filter, nameFilter, fields, parentID, False, winners, arr, skip, n, limit);
     end;
   end;
 end;
@@ -598,19 +666,26 @@ end;
   override (OverrideCount > 0). With winners, each record is listed once, by its
   winning version. With realOnly, records whose versions do not actually clash
   (identical copies, benign changes or a single override) are left out. }
-procedure XB_WalkConflicts(aGroup: IInterface; const sig, fields: string; winners, realOnly: Boolean;
+procedure XB_WalkConflicts(aGroup: IInterface; const sig, fields: string; indexed, winners, realOnly: Boolean;
   arr: TJsonArray; var skip, n: Integer; limit: Integer);
 var
-  i: Integer;
+  i, total: Integer;
   r, m: IInterface;
   s, level: string;
   it: TJsonObject;
   take: Boolean;
 begin
   if not Assigned(aGroup) then Exit;
-  for i := 0 to ElementCount(aGroup) - 1 do begin
+  if indexed then
+    total := RecordCount(aGroup)
+  else
+    total := ElementCount(aGroup);
+  for i := 0 to total - 1 do begin
     if XB_R.B['truncated'] then Exit;
-    r := ElementByIndex(aGroup, i);
+    if indexed then
+      r := RecordByIndex(aGroup, i)
+    else
+      r := ElementByIndex(aGroup, i);
     s := '';
     if Assigned(r) then begin
       try
@@ -619,7 +694,7 @@ begin
         s := '';
       end;
     end;
-    if s = sig then begin
+    if (s = sig) or ((sig = '*') and (s <> '') and (s <> 'GRUP') and (s <> 'TES4')) then begin
       m := MasterOrSelf(r);
       take := OverrideCount(m) > 0;
       if take and winners then
@@ -636,11 +711,7 @@ begin
           XB_R.B['truncated'] := True
         else begin
           it := arr.AddObject;
-          it.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
-          XB_Identity(r, it);
-          it.S['sig'] := s;
-          it.S['edid'] := XB_Edid(r);
-          it.S['file'] := GetFileName(GetFile(r));
+          XB_Row(r, it);
           it.S['master_file'] := GetFileName(GetFile(m));
           it.S['winner_file'] := GetFileName(GetFile(WinningOverride(m)));
           it.I['override_count'] := OverrideCount(m);
@@ -653,7 +724,7 @@ begin
       end;
     end else begin
       if s = 'GRUP' then
-        XB_WalkConflicts(r, sig, fields, winners, realOnly, arr, skip, n, limit);
+        XB_WalkConflicts(r, sig, fields, False, winners, realOnly, arr, skip, n, limit);
     end;
   end;
 end;
@@ -668,7 +739,8 @@ var
   f, r, g, c, t, el, w, u: IInterface;
   i, j, n: Integer;
   arr, recs, eds: TJsonArray;
-  it, pl: TJsonObject;
+  it, pl, batch: TJsonObject;
+  parentID: string;
   sl: TStringList;
   fs: TFileStream;
   s, v: string;
@@ -824,6 +896,11 @@ def body_contents(plugin: str) -> str:
       arr := XB_R.A['master_list'];
       for i := 0 to MasterCount(f) - 1 do
         arr.Add(GetFileName(MasterByIndex(f, i)));
+      pl := XB_R.O['type_counts'];
+      for i := 0 to RecordCount(f) - 1 do begin
+        s := Signature(RecordByIndex(f, i));
+        if s <> '' then pl.I[s] := pl.I[s] + 1;
+      end;
       arr := XB_R.A['groups'];
       for i := 1 to ElementCount(f) - 1 do begin
         g := ElementByIndex(f, i);
@@ -835,43 +912,53 @@ def body_contents(plugin: str) -> str:
         end;
         it := arr.AddObject;
         it.S['signature'] := s;
-        {{ Cells and worldspaces are nested in blocks: their count is not direct. }}
-        n := 0;
-        for j := 0 to ElementCount(g) - 1 do
-          if Signature(ElementByIndex(g, j)) = s then
-            Inc(n);
-        if n > 0 then
-          it.I['records'] := n;
+        it.I['records'] := pl.I[s];
       end;
     end;
     """
 
 
-def _each_file(plugin: str | None, call: str, signature: str) -> str:
-    """Recorrer un plugin pedido o, sin plugin, todo el orden de carga."""
-    if plugin is None:
-        return f"""
-    for i := 0 to FileCount - 1 do
-      if not XB_R.B['truncated'] then begin
-        g := GroupBySignature(FileByIndex(i), {pliteral(signature)});
+# Estas firmas tienen un grupo superior propio en TES5. Para las demás
+# se usa el índice del archivo, incluidos REFR, INFO, CELL y NAVM.
+_TOP = frozenset(
+    "WEAP ARMO ARMA NPC_ CONT KYWD MISC LVLI LVLN LVSP COBJ GLOB BOOK SPEL AMMO ALCH INGR QUST PERK ENCH ACTI STAT FLST DIAL WRLD".split()
+)
+
+
+def _each_file(plugin: str | None, call: str, signature: str, indexed: bool) -> str:
+    """Recorrer un plugin pedido o todo el orden de carga."""
+    group = "f" if indexed else f"GroupBySignature(f, {pliteral(signature)})"
+    naming = "record_index" if indexed else "top_level_group"
+    visit = f"""
+        g := {group};
         if Assigned(g) then
           {call};
+    """
+    if plugin is None:
+        body = f"""
+    for i := 0 to FileCount - 1 do
+      if not XB_R.B['truncated'] then begin
+        f := FileByIndex(i);
+        {visit}
       end;
     XB_R.S['scope'] := 'load_order';
-    XB_R.I['count'] := n;
     """
-    return f"""
+    else:
+        body = f"""
     f := XB_File({pliteral(plugin)});
     if Assigned(f) then begin
       XB_R.S['scope'] := {pliteral(plugin)};
-      g := GroupBySignature(f, {pliteral(signature)});
-      if Assigned(g) then begin
-        {call};
-        XB_R.I['count'] := n;
-      end else
-        XB_Fail('no group ' + {pliteral(signature)} + ' in ' + {pliteral(plugin)});
+      {visit}
     end;
     """
+    return (
+        body
+        + f"""
+    XB_R.S['traversal'] := '{naming}';
+    XB_R.I['count'] := n;
+    XB_R.B['coverage_complete'] := XB_R.B['ok'] and not XB_R.B['truncated'];
+    """
+    )
 
 
 def body_query(
@@ -882,19 +969,31 @@ def body_query(
     fields: Iterable[tuple[str, str]] | None = None,
     name_contains: str | None = None,
     offset: int = 0,
+    indexed: bool = False,
+    parent: tuple[str, str, str] | None = None,
 ) -> str:
+    indexed = indexed or signature not in _TOP
+    find_parent = ""
+    if parent:
+        owner, kind, value = parent
+        find_parent = (
+            _find(kind, value, owner)
+            + "\n    if Assigned(r) then parentID := IntToHex(GetLoadOrderFormID(r), 8) else parentID := 'missing';"
+        )
     field_spec = "|".join(path for _key, path in (fields or []))
     call = (
         f"XB_WalkGroup(g, {pliteral(signature)}, {pliteral((edid_contains or '').lower())}, "
         f"{pliteral((name_contains or '').lower())}, {pliteral(field_spec)}, "
-        f"{plugin is None}, arr, j, n, {int(limit)})"
+        f"parentID, {indexed}, {plugin is None}, arr, j, n, {int(limit)})"
     )
     return f"""
+    parentID := '';
+    {find_parent}
     arr := XB_R.A['records'];
     j := {int(offset)};
     n := 0;
     XB_R.B['truncated'] := False;
-    {_each_file(plugin, call, signature).strip()}
+    {_each_file(plugin, call, signature, indexed).strip()}
     """
 
 
@@ -904,6 +1003,7 @@ def body_record(
     plugin: str | None,
     max_nodes: int = 400,
     version: str | None = None,
+    offset: int = 0,
 ) -> str:
     return f"""
     {_find(kind, ident, plugin, version)}
@@ -920,8 +1020,11 @@ def body_record(
         it.S['warning'] := 'record resolved in ' + GetFileName(GetFile(r)) + ', not in ' + s;
       it.S['winner_file'] := GetFileName(GetFile(WinningOverride(MasterOrSelf(r))));
       n := 0;
-      XB_Dump(r, '', it.A['tree'], n, {int(max_nodes)});
+      j := {int(offset)};
+      XB_DumpPage(r, '', it.A['tree'], j, n, {int(max_nodes)});
       it.I['nodes'] := n;
+      XB_R.I['count'] := n;
+      XB_R.B['truncated'] := XB_R.B['tree_truncated'];
     end;
     """
 
@@ -933,6 +1036,7 @@ def body_conflict(
     fields: Iterable[tuple[str, str]] | None = None,
     max_nodes: int = 400,
     version: str | None = None,
+    offset: int = 0,
 ) -> str:
     """Full override chain for one record: master + overrides, winner marked.
 
@@ -971,8 +1075,14 @@ def body_conflict(
       XB_R.B['has_conflict'] := OverrideCount(MasterOrSelf(r)) > 0;
       XB_R.S['level'] := XB_Level(w);
       n := 0;
-      XB_Dump(w, '', XB_R.A['winner_tree'], n, {int(max_nodes)});
+      j := {int(offset)};
+      if j = 0 then
+        XB_Dump(w, '', XB_R.A['winner_tree'], n, {int(max_nodes)})
+      else
+        XB_DumpPage(w, '', XB_R.A['winner_tree'], j, n, {int(max_nodes)});
       XB_R.I['winner_nodes'] := n;
+      XB_R.I['count'] := n;
+      XB_R.B['truncated'] := XB_R.B['tree_truncated'];
     end;
     """
 
@@ -990,17 +1100,18 @@ def body_conflicts_scan(
     Without a plugin the whole load order is scanned and each record is listed
     once, by its winning version.
     """
+    indexed = signature not in _TOP
     field_spec = "|".join(path for _key, path in (fields or []))
     call = (
         f"XB_WalkConflicts(g, {pliteral(signature)}, {pliteral(field_spec)}, "
-        f"{plugin is None}, {bool(real_only)}, arr, j, n, {int(limit)})"
+        f"{indexed}, {plugin is None}, {bool(real_only)}, arr, j, n, {int(limit)})"
     )
     return f"""
     arr := XB_R.A['conflicts'];
     j := {int(offset)};
     n := 0;
     XB_R.B['truncated'] := False;
-    {_each_file(plugin, call, signature).strip()}
+    {_each_file(plugin, call, signature, indexed).strip()}
     """
 
 
@@ -1042,6 +1153,7 @@ def body_element(
     path: str,
     max_children: int = 200,
     version: str | None = None,
+    offset: int = 0,
 ) -> str:
     """Describe one element: value, options it accepts, children and link target."""
     return f"""
@@ -1064,6 +1176,9 @@ def body_element(
         XB_R.S['value'] := GetEditValue(el);
         XB_R.S['type'] := DefTypeAsText(el);
         XB_R.B['is_list'] := XB_IsList(el);
+        XB_R.B['sorted'] := IsSorted(el);
+        XB_R.B['can_contain_formids'] := CanContainFormIDs(el);
+        XB_R.B['editable_in_snapshot'] := IsEditable(el);
         sl := TStringList.Create;
         sl.Text := EnumValues(el);
         for i := 0 to sl.Count - 1 do
@@ -1086,36 +1201,41 @@ def body_element(
         end;
         XB_R.I['child_count'] := ElementCount(el);
         arr := XB_R.A['children'];
-        for i := 0 to ElementCount(el) - 1 do
-          if i < {int(max_children)} then begin
+        XB_R.B['truncated'] := ElementCount(el) > {int(offset + max_children)};
+        for i := {int(offset)} to ElementCount(el) - 1 do
+          if i < {int(offset + max_children)} then begin
             c := ElementByIndex(el, i);
             it := arr.AddObject;
             it.S['p'] := XB_Seg(el, c, i, XB_IsList(el));
             if s <> '' then it.S['p'] := s + '\\' + it.S['p'];
             it.S['v'] := GetEditValue(c);
             it.I['children'] := ElementCount(c);
+            it.S['type'] := DefTypeAsText(c);
+            it.B['is_list'] := XB_IsList(c);
           end;
+        XB_R.I['count'] := arr.Count;
       end;
     end;
     """
 
 
-def body_references(ident: str, kind: str, plugin: str | None, limit: int = 100) -> str:
-    """Records that point to this one ("Referenced By" in xEdit).
-
-    The session starts without reference data; it is built here only for the
-    plugins that can hold such a reference: the defining file and its dependents.
-    """
-    return f"""
-    {_find(kind, ident, plugin)}
-    if Assigned(r) then begin
+def body_references(
+    ident: str,
+    kind: str,
+    plugin: str | None,
+    limit: int = 100,
+    version: str | None = None,
+    offset: int = 0,
+    direction: str = "incoming",
+) -> str:
+    """ReferencedBy applies to the whole identity. References uses the chosen version."""
+    if direction not in ("incoming", "outgoing"):
+        raise ValueError("direction must be incoming or outgoing")
+    incoming = direction == "incoming"
+    fetch = "ReferencedByIndex" if incoming else "ReferencesByIndex"
+    build = (
+        """
       r := MasterOrSelf(r);
-      s := GetFileName(GetFile(r));
-      XB_R.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
-      XB_Identity(r, XB_R);
-      XB_R.S['sig'] := Signature(r);
-      XB_R.S['edid'] := XB_Edid(r);
-      XB_R.S['master_file'] := s;
       for i := 0 to FileCount - 1 do begin
         g := FileByIndex(i);
         if XB_Same(GetFileName(g), s) then
@@ -1124,20 +1244,97 @@ def body_references(ident: str, kind: str, plugin: str | None, limit: int = 100)
           BuildRef(g);
       end;
       n := ReferencedByCount(r);
+    """
+        if incoming
+        else """
+      BuildRef(GetFile(r));
+      n := ReferencesCount(r);
+    """
+    )
+    return f"""
+    {_find(kind, ident, plugin, version)}
+    if Assigned(r) then begin
+      XB_Row(r,XB_R);
+      s := GetFileName(GetFile(MasterOrSelf(r)));
+      XB_R.S['master_file'] := s;
+      XB_R.S['direction'] := {pliteral(direction)};
+      {build}
       XB_R.I['count'] := n;
-      XB_R.B['truncated'] := n > {int(limit)};
+      XB_R.I['total'] := n;
+      XB_R.B['truncated'] := n > {int(offset + limit)};
       arr := XB_R.A['references'];
-      for i := 0 to n - 1 do
-        if i < {int(limit)} then begin
-          c := ReferencedByIndex(r, i);
-          it := arr.AddObject;
-          it.S['formid'] := IntToHex(GetLoadOrderFormID(c), 8);
-          XB_Identity(c, it);
-          it.S['sig'] := Signature(c);
-          it.S['edid'] := XB_Edid(c);
-          it.S['file'] := GetFileName(GetFile(c));
-          it.B['wins'] := IsWinningOverride(c);
+      if n > {int(offset + limit)} then n := {int(offset + limit)};
+      for i := {int(offset)} to n - 1 do begin
+        c := {fetch}(r, i);
+        it := arr.AddObject;
+        it.I['index'] := i;
+        if Assigned(c) then
+          XB_Row(c,it)
+        else
+          it.B['unresolved'] := True;
+      end;
+      XB_R.I['page_count'] := arr.Count;
+    end;
+    """
+
+
+def body_resolve(ident: str, kind: str, plugin: str | None, version: str | None = None) -> str:
+    """Enumerate distinct matching winners, even within one file, for an EditorID."""
+    if kind != "edid":
+        return f"""
+        {_find(kind, ident, plugin, version)}
+        if Assigned(r) then begin
+          XB_Row(r,XB_R.O['resolved']);
+          XB_R.B['ambiguous'] := False;
+          XB_R.I['candidate_count'] := 1;
         end;
+        """
+    selection = f"XB_Same(GetFileName(f),{pliteral(plugin)})" if plugin else "True"
+    return f"""
+    arr := XB_R.A['candidates'];
+    n := 0;
+    r := nil;
+    for i := 0 to FileCount - 1 do begin
+      f := FileByIndex(i);
+      if {selection} then
+        for j := 0 to RecordCount(f) - 1 do begin
+          c := RecordByIndex(f, j);
+          if Assigned(c) then
+            if XB_Same(XB_Edid(c), {pliteral(ident)}) then
+              if {plugin is not None} or IsWinningOverride(c) then begin
+                Inc(n);
+                r := c;
+                if n <= 100 then XB_Row(c,arr.AddObject);
+              end;
+        end;
+    end;
+    XB_R.B['ambiguous'] := n > 1;
+    XB_R.B['candidates_truncated'] := n > 100;
+    XB_R.I['candidate_count'] := n;
+    if n = 1 then
+      XB_Row(r,XB_R.O['resolved'])
+    else if n = 0 then
+      XB_Fail('EditorID not found in requested scope');
+    """
+
+
+def body_definitions(signature: str = "") -> str:
+    return f"""
+    sl := TStringList.Create;
+    try
+      GetRecordDefNames(sl);
+      arr := XB_R.A['definitions'];
+      for i := 0 to sl.Count - 1 do begin
+        s := Copy(sl[i], 1, 4);
+        if ({pliteral(signature)} = '') or XB_Same(s,{pliteral(signature)}) then begin
+          it := arr.AddObject;
+          it.S['signature'] := s;
+          it.S['name'] := Copy(sl[i], 8, Length(sl[i]));
+        end;
+      end;
+      if arr.Count = 0 then XB_Fail('no record definition found');
+    finally
+      sl.Free;
     end;
     """
 
