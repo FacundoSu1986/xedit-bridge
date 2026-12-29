@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, overload
 from uuid import uuid4
 
-from . import __version__, authoring, batch, jobs, publication, review, safety
+from . import __version__, authoring, batch, jobs, publication, review, safety, workflows
 from . import config as cfgmod
 from . import ops as ops_mod
 from .native import AUTHORITY
@@ -301,10 +301,32 @@ _EDIT = {
             "description": "record to point to: 'Plugin.esp:000804', EditorID, '@key' of a record "
             "in this plan, or null",
         },
+        "expected": {
+            **workflows.TEXT,
+            "description": "Require this exact current edit value before changing a field.",
+        },
+        "text": {
+            **workflows.TEXT,
+            "description": "Literal string for action set. No reference substitution.",
+        },
+        "unique": {
+            "type": "boolean",
+            "description": "Avoid duplicate entries when adding keywords or leveled items.",
+        },
         "fields": {
             "type": "object",
-            "description": "action add: {path inside the entry: value}",
-            "additionalProperties": {"type": ["string", "number", "null"]},
+            "description": "action add: each entry field accepts a value or an explicit ref object.",
+            "additionalProperties": {
+                "oneOf": [
+                    {"type": ["string", "number", "null"]},
+                    {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": ["ref"],
+                        "properties": {"ref": _S},
+                    },
+                ]
+            },
         },
         "on": {"type": "array", "items": _S, "description": "action flags"},
         "off": {"type": "array", "items": _S, "description": "action flags"},
@@ -574,6 +596,29 @@ TOOLS += [
         timeout=False,
     ),
 ]
+for _wf, (_description, _rows, _definition) in workflows.WORKFLOWS.items():
+    TOOLS.append(
+        _tool(
+            _wf,
+            _description,
+            {
+                **{k: v for k, v in _PLAN.items() if k != "records"},
+                _rows: _definition,
+                "replace": {"type": "boolean", "default": False},
+                "snapshot_id": _SNAPSHOT,
+            },
+            ("name", _rows),
+            {**_LOCAL, "idempotentHint": False},
+        )
+    )
+TOOLS.append(
+    _tool(
+        "xedit_verify_patch",
+        "After activation and recapture, check the exact published bytes, header, order and winners. Pass the filename including the extension.",
+        {"name": _S, "snapshot_id": _SNAPSHOT},
+        ("name",),
+    )
+)
 _SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in [*TOOLS, *WRITE_TOOLS, REFRESH_TOOL]}
 _NEEDS_PERMISSION = frozenset(tool["name"] for tool in WRITE_TOOLS)
 _IMMEDIATE = frozenset(
@@ -1140,9 +1185,18 @@ class Server:
         timeout = _int_arg(args, "timeout", None)
         if timeout is not None:
             cfg.bound_timeout(timeout)
-        if name == "xedit_patch_preview":
-            plan = {k: v for k, v in args.items() if k in _PLAN}
-            plan["records"] = _list_arg(args, "records")
+        if name == "xedit_verify_patch":
+            return reply(
+                ops.verify_patch(
+                    text("name") or "", snapshot_id=text("snapshot_id"), timeout=timeout
+                )
+            )
+        if name == "xedit_patch_preview" or name in workflows.WORKFLOWS:
+            if name in workflows.WORKFLOWS:
+                plan = workflows.plan(name, args)
+            else:
+                plan = {k: v for k, v in args.items() if k in _PLAN}
+                plan["records"] = _list_arg(args, "records")
             return reply(
                 ops.patch(
                     plan,

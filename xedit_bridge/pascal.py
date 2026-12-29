@@ -1574,3 +1574,20 @@ def body_batch(tasks: list[tuple[str, str]]) -> str:
     XB_Root := batch;
     """)
     return "\n".join(parts)
+
+
+def body_active(name: str) -> str:
+    """Enumerar las identidades efectivas de una publicación ya activada."""
+    return f"""
+    f := XB_File({pliteral(name)});
+    if Assigned(f) then begin
+      for i := 0 to FileCount - 1 do
+        XB_R.A['loaded_order'].Add(GetFileName(FileByIndex(i)));
+      XB_R.B['light'] := GetIsESL(f);
+      arr := XB_R.A['records'];
+      if RecordCount(f) > 2000 then XB_Fail('unexpected patch size')
+      else
+        for i := 0 to RecordCount(f) - 1 do
+          XB_Row(RecordByIndex(f, i), arr.AddObject);
+    end;
+    """

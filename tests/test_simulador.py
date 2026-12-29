@@ -22,6 +22,7 @@ def programas():
     formid = ("12EB7", "formid", "Skyrim.esm")
     return {
         "selftest": pascal.body_selftest(),
+        "active": pascal.body_active("P.esp"),
         "worker": worker_pas.body("directorio/"),
         "batch": pascal.body_batch(
             [("plugins", pascal.body_plugins()), ("resolve", pascal.body_resolve(*formid))]

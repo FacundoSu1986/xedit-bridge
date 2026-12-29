@@ -105,6 +105,45 @@ class Servidor(unittest.TestCase):
             "patch",
             {"name": "A.esp", "records": [{"record": "IronSword", "from": "Skyrim.esm"}]},
         ),
+        "xedit_merge": (
+            "patch",
+            {
+                "name": "Mi",
+                "changes": [{"record": "IronSword", "path": "FULL", "from": "Skyrim.esm"}],
+            },
+        ),
+        "xedit_translate": (
+            "patch",
+            {
+                "name": "Mi",
+                "translations": [
+                    {"record": "IronSword", "path": "FULL", "expected": "Sword", "text": "Espada"}
+                ],
+            },
+        ),
+        "xedit_leveled_list": (
+            "patch",
+            {
+                "name": "Mi",
+                "entries": [{"record": "LItemSword", "item": "IronSword", "level": 1, "count": 2}],
+            },
+        ),
+        "xedit_recipe": (
+            "patch",
+            {
+                "name": "Mi",
+                "recipes": [
+                    {
+                        "editor_id": "MiReceta",
+                        "product": "IronSword",
+                        "workbench": "Forja",
+                        "count": 1,
+                        "ingredients": [{"item": "Iron", "count": 1}],
+                    }
+                ],
+            },
+        ),
+        "xedit_verify_patch": ("verify_patch", {"name": "Mi.esp"}),
         "xedit_plugins": ("plugins", {}),
         "xedit_plugin_contents": ("contents", {"plugin": "Prueba.esp"}),
         "xedit_element": ("element", {"ident": "Prueba.esp:000804"}),

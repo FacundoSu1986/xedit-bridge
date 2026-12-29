@@ -123,6 +123,11 @@ HERRAMIENTAS_MCP = {
     "xedit_resolve",
     "xedit_batch_read",
     "xedit_scan",
+    "xedit_merge",
+    "xedit_recipe",
+    "xedit_translate",
+    "xedit_leveled_list",
+    "xedit_verify_patch",
     "xedit_patch_preview",
     "xedit_patch_details",
     "xedit_job",
@@ -166,7 +171,15 @@ def comprobar_mcp_solo_lectura(test, server):
     test.assertEqual({t["name"] for t in server.tools()}, HERRAMIENTAS_MCP)
     test.assertEqual(
         {t["name"] for t in server.tools() if not t["annotations"]["readOnlyHint"]},
-        {"xedit_patch_preview", "xedit_cancel_job", "xedit_session"},
+        {
+            "xedit_patch_preview",
+            "xedit_cancel_job",
+            "xedit_session",
+            "xedit_merge",
+            "xedit_recipe",
+            "xedit_translate",
+            "xedit_leveled_list",
+        },
     )
     test.assertFalse(any(t["annotations"]["destructiveHint"] for t in server.tools()))
     for name in HERRAMIENTAS_PROHIBIDAS:

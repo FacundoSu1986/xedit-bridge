@@ -177,6 +177,7 @@ ESQUEMA: dict[str, tuple[Def, ...]] = {
                 ],
             ),
             contador="LLCT - Count",
+            ordenada=True,
         ),
     ),
     "COBJ": (
@@ -187,10 +188,40 @@ ESQUEMA: dict[str, tuple[Def, ...]] = {
         valor("BNAM - Workbench Keyword", "ref", "BNAM", firmas=("KYWD",)),
         valor("NAM1 - Created Object Count", "entero", "NAM1"),
     ),
+    "ARMO": (
+        EDID,
+        FULL,
+        *CLAVES,
+        estructura(
+            "DATA - Data", [valor("Value", "entero"), valor("Weight", "decimal")], "DATA", True
+        ),
+        valor("DNAM - Armor Rating", "entero", "DNAM", obligatorio=True),
+        valor("TNAM - Template Armor", "ref", "TNAM", firmas=("ARMO",)),
+    ),
+    "NPC_": (
+        EDID,
+        FULL,
+        estructura(
+            "ACBS - Configuration",
+            [
+                valor("Health Offset", "entero"),
+                valor("Magicka Offset", "entero"),
+                valor("Stamina Offset", "entero"),
+            ],
+            "ACBS",
+            True,
+        ),
+        valor("RNAM - Race", "ref", "RNAM", firmas=("RACE",)),
+    ),
     "CELL": (EDID, FULL),
     "WRLD": (EDID, FULL),
     "DIAL": (EDID, FULL),
-    "INFO": (EDID, valor("NAM1 - Response Text", "lstring", "NAM1")),
+    "INFO": (
+        EDID,
+        lista(
+            "Responses", opcional("Response", [valor("NAM1 - Response Text", "lstring", "NAM1")])
+        ),
+    ),
     "REFR": (EDID, valor("NAME - Base", "ref", "NAME")),
     "ACHR": (EDID, valor("NAME - Base", "ref", "NAME", firmas=("NPC_",))),
     "NAVM": (EDID,),
@@ -570,6 +601,7 @@ class Modelo:
             for falta in masters:
                 assert modelo.por_nombre(falta), f"{nombre} necesita {falta}"
             if crudo[fin : fin + 1] == b"{":
+                a.siguiente = struct.unpack_from("<I", crudo, 38)[0]
                 contenido = json.loads(crudo[fin:])
                 a.cabecera.cargar(contenido["cabecera"])
                 for firma, identidad, eliminado, arbol, padres in contenido["registros"]:
@@ -914,6 +946,7 @@ class Motor:
             if nombre != a.nombre and nombre not in a.masters and nombre != r.archivo.nombre:
                 raise ErrorMotor(f"master {nombre} missing in target file")
         nuevo = a.nuevo(r.firma) if como_nuevo else a.nuevo(r.firma, r.identidad[1], r.identidad[0])
+        nuevo.contenedores = list(r.contenedores)
         cabecera = nuevo.hijos[0]
         nuevo.copiar_de(r)
         nuevo.hijos[0] = cabecera
@@ -1046,6 +1079,7 @@ class Motor:
             if faltan - set(e.dueno.archivo.masters):
                 raise ErrorMotor("missing masters for assignment")
             e.copiar_de(otro)
+            self._fijar_textos(e)
             return {"r": self.ref(e)}
         raise ErrorMotor("can not be assigned")
 

@@ -225,6 +225,11 @@ El informe completo queda en `.bridge/<instancia>/work/patches/<run>/report.json
 | `xedit_conflicts` | Registros de un tipo que cambian varios plugins. |
 | `xedit_snapshot` | Origen de la copia y orden de carga según el motor. |
 | `xedit_proposal` | Vista previa de una decisión de daño o valor de un arma. |
+| `xedit_merge` | Ensayar una fusión por campo entre versiones de varios registros. |
+| `xedit_recipe` | Preparar recetas de fabricación COBJ y sumar cantidades repetidas. |
+| `xedit_leveled_list` | Incorporar entradas de LVLI sin volver a insertar la misma combinación de objeto, nivel y cantidad. |
+| `xedit_translate` | Traducir campos de texto tras comprobar su contenido actual. |
+| `xedit_verify_patch` | Tras activar el parche y recapturar, verificar su contenido y qué registros siguen ganando. |
 | `xedit_patch_preview` | Ensayar en privado y revisar los cambios respecto del ganador anterior. |
 | `xedit_patch_details` | Recuperar todas las páginas de una vista recortada. |
 

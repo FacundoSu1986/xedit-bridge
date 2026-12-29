@@ -551,6 +551,66 @@ class Ops:
         body = pascal.body_conflicts_scan(sig, target, limit, fields, real_only, offset)
         return self._paged(self._run(body, prof, timeout), offset)
 
+    def verify_patch(
+        self, name: str, snapshot_id: str | None = None, timeout: int | None = None
+    ) -> RunResult:
+        """Comprobar el efecto tras activar y recapturar, sin asumir que la carpeta está activa."""
+        from . import admission, publication
+
+        prof = admission.snapshot_for(self.cfg, snapshot_id)
+        target = _in_order(prof, _plugin_name(name))
+        if not target:
+            raise ValueError("Expected a published plugin name")
+        entry = publication.ledger(self.cfg).get(target.lower())
+        if not entry or not entry.get("records"):
+            raise ValueError("No verified record inventory for this patch")
+        if prof.entries[target]["sha256"] != entry["sha256"]:
+            return RunResult(
+                False,
+                data={"artifact_matches": False, "snapshot_id": prof.snapshot_id},
+                error="The active file differs from the verified patch",
+            )
+        result = self._run(pascal.body_active(target), prof, timeout)
+        if not result.ok:
+            return result
+        data = result.data
+        order = [n.lower() for n in data.pop("loaded_order", []) if n.lower() != "skyrimse.exe"]
+        after = entry["must_load_after"]
+        records = data["records"]
+        actual = {r["record_key"].casefold(): r["sig"] for r in records}
+        lost = [r for r in records if r.get("wins") is not True or r.get("deleted")]
+        planned = entry["records"]
+        valid = all(actual.get(k.casefold()) == sig for k, sig in planned.items()) and len(
+            actual
+        ) == len(records)
+        matches = order == [n.lower() for n in prof.plugins]
+        late = [
+            n
+            for n in after
+            if n.lower() not in order
+            or target.lower() not in order
+            or order.index(n.lower()) >= order.index(target.lower())
+        ]
+        header = (
+            data.get("light") is entry["light"]
+            and (prof.masters or {}).get(target) == entry["masters"]
+        )
+        result.ok = valid and matches and not lost and not late and header
+        data.update(
+            ok=result.ok,
+            artifact_matches=True,
+            artifact_sha256=entry["sha256"],
+            all_win=not lost and valid,
+            lost=lost,
+            inventory_matches=valid,
+            order_matches=matches,
+            missing_or_late=late,
+            header_matches=header,
+        )
+        if not result.ok:
+            result.error = "Check patch inventory, header, load order and winning overrides"
+        return result
+
     def batch_read(
         self, requests: list, snapshot_id: str | None = None, timeout: int | None = None
     ) -> RunResult:

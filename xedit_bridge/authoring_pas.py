@@ -335,10 +335,39 @@ end;
 procedure XA_Set(el: IInterface; ed, rep: TJsonObject);
 begin
   rep.S['path'] := ed.S['path'];
+  if ed.B['text_only'] then
+    if (DefTypeAsText(el) <> 'dtString') and (DefTypeAsText(el) <> 'dtLString') and
+       (DefTypeAsText(el) <> 'dtLenString') then begin
+      XA_Fail('translation only accepts a text field');
+      Exit;
+    end;
   if ed.Contains('ref') then
     XA_SetRef(el, ed.O['ref'], rep)
   else
     XA_SetValue(el, ed.S['value'], rep);
+end;
+
+{ Comparar valores ya resueltos por el motor, incluidos nivel, item y cantidad.
+  Variantes del mismo item con distinto nivel no son duplicados. }
+function XA_SameEntry(left, right: IInterface; depth: Integer): Boolean;
+var
+  i, n: Integer;
+begin
+  Result := False;
+  if depth > 32 then Exit;
+  n := ElementCount(left);
+  if n <> ElementCount(right) then Exit;
+  if DefTypeAsText(left) <> DefTypeAsText(right) then Exit;
+  if n = 0 then begin
+    Result := GetEditValue(left) = GetEditValue(right);
+    Exit;
+  end;
+  for i := 0 to n - 1 do begin
+    if XB_Seg(left, ElementByIndex(left, i), i, XB_IsList(left)) <>
+        XB_Seg(right, ElementByIndex(right, i), i, XB_IsList(right)) then Exit;
+    if not XA_SameEntry(ElementByIndex(left, i), ElementByIndex(right, i), depth + 1) then Exit;
+  end;
+  Result := True;
 end;
 
 procedure XA_AddEntry(rec: IInterface; ed, rep: TJsonObject);
@@ -354,7 +383,7 @@ begin
   if not Assigned(arr) then
     Exit;
   n := ElementCount(arr);
-  if existed and ed.Contains('ref') then begin
+  if existed and ed.B['unique'] and ed.Contains('ref') then begin
     t := XA_Find(ed.O['ref']);
     if not Assigned(t) then
       Exit;
@@ -386,6 +415,17 @@ begin
     end;
   end else
     XA_Set(en, ed, rep);
+  if existed and ed.B['unique'] then
+    for i := 0 to ElementCount(arr) - 1 do begin
+      el := ElementByIndex(arr, i);
+      if not Equals(el, en) then
+        if XA_SameEntry(el, en, 0) then begin
+          RemoveElement(arr,en);
+          if ElementCount(arr) <> n then XA_Fail('could not discard duplicate list entry');
+          rep.S['note'] := 'already present';
+          Exit;
+        end;
+    end;
 end;
 
 procedure XA_RemoveEntry(rec: IInterface; ed, rep: TJsonObject);
@@ -450,14 +490,13 @@ begin
     src := XA_Winner(src);
   se := ElementByPath(src, ed.S['path']);
   if not Assigned(se) then begin
-    if ElementExists(rec, ed.S['path']) then
-      Remove(ElementByPath(rec, ed.S['path']));
-    rep.S['note'] := ed.S['path'] + ' is absent in ' + GetFileName(GetFile(src)) + ', removed';
+    XA_Fail(ed.S['path'] + ' is absent in ' + GetFileName(GetFile(src)) + '. Use remove explicitly if intended');
     Exit;
   end;
   AddRequiredElementMasters(se, XA_U, False, True);
   el := XA_Resolve(rec, ed.A['segs'], True);
   if Assigned(el) then begin
+    rep.S['resolved'] := Path(el);
     ElementAssign(el, LowInteger, se, False);
     rep.S['after'] := GetEditValue(el);
     { El arbol completo se compara contra el original en Python. }
@@ -504,7 +543,7 @@ begin
   g := GetContainer(r);
   depth := 0;
   while Assigned(g) and (depth < 16) do begin
-    if Equals(g, XA_U) then Exit;
+    if Equals(g, GetFile(r)) then Exit;
     if Signature(g) = 'GRUP' then begin
       parent := ChildrenOf(g);
       if Assigned(parent) then
@@ -523,6 +562,18 @@ begin
   a := ed.S['action'];
   rep.S['action'] := a;
   rep.S['path'] := ed.S['path'];
+  if ed.Contains('expected') then begin
+    el := ElementByPath(rec, ed.S['path']);
+    if not Assigned(el) then begin
+      XA_Fail('expected an existing field');
+      Exit;
+    end;
+    rep.S['before'] := GetEditValue(el);
+    if rep.S['before'] <> ed.S['expected'] then begin
+      XA_Fail('the current value differs from the reviewed text');
+      Exit;
+    end;
+  end;
   if (a = 'set') or (a = 'flags') then begin
     rep.S['before'] := GetElementEditValues(rec, ed.S['path']);
     el := XA_Resolve(rec, ed.A['segs'], True);
@@ -617,6 +668,7 @@ begin
       end;
     end else
       src := previous;
+    XA_Parents(src, rep.A['source_parents']);
     rep.S['source_file'] := GetFileName(GetFile(src));
     rep.S['source_formid'] := IntToHex(GetLoadOrderFormID(src), 8);
     if GetIsDeleted(src) then begin

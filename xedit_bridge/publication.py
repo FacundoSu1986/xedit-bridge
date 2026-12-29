@@ -263,6 +263,11 @@ def commit(
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "light": report["light"],
         "identities": identities(report),
+        "records": {
+            r.get("record_key") or r.get("record"): r["signature"] for r in report["records"]
+        },
+        "masters": report["masters"],
+        "must_load_after": report["must_load_after"],
         "receipt": receipt,
     }
     compatible(cfg, previous, report)

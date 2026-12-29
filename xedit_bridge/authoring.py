@@ -155,7 +155,20 @@ def _names(raw: Any, where: str) -> list[str]:
 
 def _edit(raw: Any, where: str, keys: set[str], own: dict | None) -> dict[str, Any]:
     """``own`` es el registro original cuando el plan hace una copia nueva."""
-    allowed = ("action", "path", "value", "ref", "fields", "on", "off", "from", "record")
+    allowed = (
+        "action",
+        "path",
+        "value",
+        "ref",
+        "fields",
+        "on",
+        "off",
+        "from",
+        "record",
+        "expected",
+        "text",
+        "unique",
+    )
     item = _known(raw, where, allowed)
     action = item.get("action", "set")
     _need(action in ACTIONS, where, f"action must be one of {', '.join(ACTIONS)}")
@@ -164,9 +177,21 @@ def _edit(raw: Any, where: str, keys: set[str], own: dict | None) -> dict[str, A
         _need(action == "flags", where, "only flags can be changed in the record header")
     out: dict[str, Any] = {"action": action, "path": "\\".join(segs), "segs": segs}
     used = {"action", "path"}
+    if "expected" in item:
+        _need(
+            action in ("set", "copy", "flags", "remove"),
+            where,
+            "expected requires an existing field",
+        )
+        out["expected"] = _string(item["expected"], where + ".expected", MAX_VALUE)
+        used.add("expected")
     if action == "set":
-        out.update(_value(item, where, keys))
-        used |= {"value", "ref"}
+        if "text" in item:
+            out.update(value=_string(item["text"], where + ".text", MAX_VALUE), text_only=True)
+            used.add("text")
+        else:
+            out.update(_value(item, where, keys))
+            used |= {"value", "ref"}
     elif action == "flags":
         out["on"], out["off"] = (
             _names(item.get("on"), f"{where}.on"),
@@ -187,6 +212,12 @@ def _edit(raw: Any, where: str, keys: set[str], own: dict | None) -> dict[str, A
             )
         used |= {"on", "off"}
     elif action == "add":
+        unique = item.get(
+            "unique", segs[-1].casefold() in ("leveled list entries", "kwda", "kwda - keywords")
+        )
+        _need(isinstance(unique, bool), where, "unique must be true or false")
+        out["unique"] = unique
+        used.add("unique")
         if "fields" in item:
             fields = item["fields"]
             _need(isinstance(fields, dict) and 0 < len(fields) <= 64, where, "'fields' is empty")
@@ -195,7 +226,11 @@ def _edit(raw: Any, where: str, keys: set[str], own: dict | None) -> dict[str, A
                 {
                     "path": "\\".join(_segments(name, f"{where}.fields")),
                     "segs": _segments(name, f"{where}.fields"),
-                    **_plain(value, f"{where}.fields[{name!r}]", keys),
+                    **(
+                        _value(value, f"{where}.fields[{name!r}]", keys)
+                        if isinstance(value, dict) and set(value) == {"ref"}
+                        else _plain(value, f"{where}.fields[{name!r}]", keys)
+                    ),
                 }
                 for name, value in fields.items()
             ]
@@ -412,6 +447,8 @@ def _bad_counters(nodes: list[dict]) -> list[str]:
         if name in _COUNTERS:
             counter = f"{parent}\\{_COUNTERS[name]}" if parent else _COUNTERS[name]
             got = values.get(counter, "missing")
+            if name == "Leveled List Entries" and children[path] > 255:
+                problems.append("Leveled list exceeds LLCT capacity (255)")
             if got != str(children[path]):
                 problems.append(f"{counter} is {got} but the list has {children[path]} entries")
     return problems
@@ -484,7 +521,9 @@ def _check_edits(record: dict, result: dict) -> list[str]:
         if edit["action"] != got.get("action") or edit["path"] != got.get("path"):
             errors.append(f"{where}: mismatched edit result")
             continue
-        if edit["action"] == "set":
+        if "expected" in edit and got.get("before") != edit["expected"]:
+            errors.append(f"{where}: precondition was not verified")
+        if edit["action"] in ("set", "copy", "flags"):
             path = got.get("resolved")
             if not path or path in resolved:
                 errors.append(f"{where}: unresolved or duplicate assignment")
@@ -499,8 +538,6 @@ def _check_edits(record: dict, result: dict) -> list[str]:
         for want, sub in zip(wanted, returned, strict=True):
             compare(want, sub, f"{where}, field {want['path']}")
         if edit["action"] == "copy":
-            if got.get("note") and not got.get("want"):
-                continue
             if not got.get("want") or not got.get("got"):
                 errors.append(f"{where}: no copy result")
                 continue
@@ -801,6 +838,8 @@ class _Build:
                 item["record"] = f"{name}:{local.zfill(6)}"
             if result.get("source_file"):
                 item["based_on"] = result["source_file"]
+            if result.get("source_parents"):
+                item["container_formids"] = result["source_parents"]
             if record["op"] == "override":
                 item["record_key"] = result["record_key"]
                 item["previous_winner"] = result["previous_winner"]
@@ -877,6 +916,8 @@ class _Build:
             if stored.get("wins") is not True:
                 problems.append(f"record {record['key']} is not the winning version")
                 continue
+            if set(stored.get("parents", [])) != set(result.get("source_parents", [])):
+                problems.append(f"record {record['key']}: container changed on disk")
             if stored.get("edid") != result.get("edid") or stored.get("sig") != result.get("sig"):
                 problems.append(f"record {record['key']}: signature or EditorID changed on disk")
             if not stored.get("tree") or _tree(result.get("after") or []) != _tree(
@@ -887,7 +928,7 @@ class _Build:
                     f"record {record['key']} was not stored as planned: "
                     + json.dumps(diff[:5], ensure_ascii=False)
                 )
-            known = _bad_counters(result.get("before") or [])
+            known = _bad_counters(result.get("before") or []) if record["op"] == "override" else []
             problems += [
                 f"record {record['key']}: {problem}"
                 for problem in _bad_counters(stored.get("tree") or [])
