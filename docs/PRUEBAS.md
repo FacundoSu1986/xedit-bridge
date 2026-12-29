@@ -7,6 +7,7 @@ El flujo [Tests](../.github/workflows/tests.yml) compila el intérprete en Linux
 | Capa | Qué ejercita | Qué queda para una instalación real |
 | --- | --- | --- |
 | Pruebas unitarias y de archivos | Contratos, capturas, permisos, reemplazos, interrupciones y parser del log | Permisos locales, antivirus y comportamiento de tu instalación |
+| Proceso de Windows | Lanzamiento suspendido de un hijo de prueba, asignación al Job Object, directorios privados, lectura progresiva del resultado y cierre del proceso | El proceso lanzado en esta prueba es Python. Faltan SSEEdit y sus ventanas |
 | Intérprete JVCL compilado | Ejecuta los programas Pascal generados contra un modelo de registros, enlaces y archivos | El motor de Bethesda de xEdit, la escritura binaria de ESP y los diálogos reales |
 | SDK oficial de MCP por stdio | Inicialización, catálogo, esquemas, llamadas, trabajos, errores, páginas, permisos, recuperación y ejemplos de la guía | Configuración de tu cliente, tiempos y salida de SSEEdit real |
 | Inventario estático | Referencias en las plantillas, enlaces a acciones de la ventana y procedencia de campos | Ejecución efectiva de cada función en cada tipo de registro |
