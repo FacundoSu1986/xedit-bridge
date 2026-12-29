@@ -27,6 +27,7 @@ class Control:
         self.requested = threading.Event()
         self._lock = threading.Lock()
         self._sealed = False
+        self.peak_bytes: int | None = None
 
     def cancel(self) -> bool:
         with self._lock:
@@ -41,6 +42,13 @@ class Control:
                 raise RuntimeError("Operación cancelada")
             if stage in ("publish", "refresh", "finished"):
                 self._sealed = True
+
+
+def observe_peak(peak: int | None) -> None:
+    """Máximo de procesos SSEEdit secuenciales de esta llamada. Nunca sumarlos."""
+    control = _current.get()
+    if control is not None and type(peak) is int and peak > 0:
+        control.peak_bytes = max(control.peak_bytes or 0, peak)
 
 
 def checkpoint() -> None:
@@ -86,6 +94,8 @@ class Journal:
     def finish(self, payload: dict) -> None:
         if self.root is not None:
             fsx.replace(self.root / "response.json", payload)
+        if "peak_job_memory_bytes" in payload:
+            self.state["peak_job_memory_bytes"] = payload["peak_job_memory_bytes"]
         self.write(status=payload["status"])
 
 
@@ -162,14 +172,13 @@ def recent(cfg: Config, limit: int) -> dict:
     for row in entries:
         if row["status"] == "done":
             times.setdefault(row["tool"], []).append(row["elapsed_s"])
-    timings = {}
-    for name, values in times.items():
-        values.sort()
-        timings[name] = {
-            "samples": len(values),
-            "p50_s": values[math.ceil(0.5 * len(values)) - 1],
-            "p95_s": values[math.ceil(0.95 * len(values)) - 1],
-        }
+    timings = {name: percentiles(values) for name, values in times.items()}
+    for row in entries:
+        if row["status"] == "done" and "peak_job_memory_bytes" in row:
+            stats = timings[row["tool"]]
+            stats["peak_job_memory_bytes"] = max(
+                stats.get("peak_job_memory_bytes", 0), row["peak_job_memory_bytes"]
+            )
     return {
         "jobs": entries,
         "timings": timings,
@@ -177,10 +186,22 @@ def recent(cfg: Config, limit: int) -> dict:
     }
 
 
+def percentiles(values: list[float]) -> dict:
+    """Percentiles por rango más próximo. Una muestra cuenta una llamada completa."""
+    ordered = sorted(values)
+    if not ordered:
+        return {"samples": 0}
+    return {
+        "samples": len(ordered),
+        "p50_s": round(ordered[math.ceil(0.5 * len(ordered)) - 1], 3),
+        "p95_s": round(ordered[math.ceil(0.95 * len(ordered)) - 1], 3),
+    }
+
+
 def store_result(cfg: Config, payload: dict) -> str:
     ident = uuid4().hex
     text = json.dumps(
-        safety.sanitize(payload), ensure_ascii=False, allow_nan=False, separators=(",", ":")
+        safety.complete(payload), ensure_ascii=False, allow_nan=False, separators=(",", ":")
     )
     fsx.write(
         cfg.work_dir / "responses" / (ident + ".json"),

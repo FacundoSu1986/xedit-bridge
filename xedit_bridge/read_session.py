@@ -21,6 +21,8 @@ class ReadSession:
         self.context = review._context(self.cfg, self.prof)
         self.folder = self.cfg.work_dir / "read" / self.id
         self.started = time.monotonic()
+        self.startup_s: float | None = None
+        self.batch_times: list[float] = []
         self.batches = 0
         self.run_id = ""
         self.end: RunResult | None = None
@@ -68,6 +70,7 @@ class ReadSession:
             if names != [n.lower() for n in self.prof.plugins]:
                 raise review.Problem("ORDER_MISMATCH", "El motor abrió un orden de carga diferente")
             self._check()
+            self.startup_s = round(time.monotonic() - self.started, 3)
             return self.status()
         except BaseException:
             self.abort()
@@ -80,6 +83,10 @@ class ReadSession:
             "status": "closed" if self.done.is_set() else "ready",
             "read_only": True,
             "batches": self.batches,
+            "startup_s": self.startup_s,
+            "peak_job_memory_bytes": self.control.peak_bytes,
+            "timings": jobs.percentiles(self.batch_times),
+            "duration_scope": "startup to verified ready, then successful batches including integrity checks",
             "idle_timeout_s": worker_pas.IDLE_SECONDS,
             "max_batches": worker_pas.MAX_BATCHES,
             "max_lifetime_s": self.cfg.max_timeout,
@@ -185,7 +192,9 @@ class ReadSession:
             result = batch.decode(
                 self.prof, tasks, RunResult(True, data, duration=time.monotonic() - started)
             )
-            if not result.ok and not result.data.get("failed_indexes"):
+            if result.ok:
+                self.batch_times.append(time.monotonic() - started)
+            elif not result.data.get("failed_indexes"):
                 self.abort()
             return result
         except BaseException:
@@ -214,6 +223,7 @@ class ReadSession:
             )
         self._check()
         result = self.status()
+        jobs.observe_peak(self.control.peak_bytes)
         if self.end.data.get("expired"):
             result["expired"] = True
         # Borrar solo el buzón propio. La evidencia de integridad queda en runs.

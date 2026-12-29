@@ -197,6 +197,7 @@ class Bridge:
             proc, job = self._launch(cmd, warnings)
         except OSError as exc:
             return RunResult(ok=False, session=session, error=f"contained launch failed: {exc}")
+        peak: int | None = None
         stop = threading.Event()
         seen: list[str] = []
         try:
@@ -301,7 +302,8 @@ class Bridge:
                     _kill(proc)
             finally:
                 if job is not None:
-                    job.close()  # terminates anything still inside the job
+                    peak = job.close()  # terminates anything still inside the job
+                    jobs.observe_peak(peak)
             watcher.join(timeout=2)
             if watcher.is_alive():
                 seen.append("fatal: dialog watcher did not terminate")
@@ -383,6 +385,8 @@ class Bridge:
             and (kill_after_sentinel or not any(event.startswith("fatal:") for event in seen))
         )
 
+        if type(peak) is int and peak > 0:
+            data["peak_job_memory_bytes"] = peak
         if not run_ok:
             data["ok"] = False
         if seen and isinstance(data, dict):

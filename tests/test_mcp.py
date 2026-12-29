@@ -400,6 +400,24 @@ class Escritura(unittest.TestCase):
     def nombres(self):
         return {t["name"] for t in self.servidor.tools()}
 
+    def test_capacidades_muestran_las_herramientas_y_limites_disponibles_ahora(self):
+        for dar_permiso in (
+            lambda: None,
+            lambda: authoring.enable(self.cfg, self.raiz / "Salida"),
+            lambda: publication.allow_refresh(self.cfg, True),
+            lambda: authoring.disable(self.cfg),
+        ):
+            dar_permiso()
+            estado = self.servidor.dispatch("xedit_capabilities", {})["structuredContent"][
+                "untrusted_data"
+            ]
+            self.assertEqual(set(estado["tools"]), self.nombres())
+            self.assertEqual(estado["permissions"], self.cfg.status()["permissions"])
+            self.assertIn("xedit_recipe", estado["patch"]["workflows"])
+            self.assertIn("schema", estado["batch_operations"])
+            self.assertGreater(estado["read_session"]["max_batches"], 0)
+            self.assertFalse(estado["constraints_complete"])
+
     def test_las_herramientas_de_escritura_siguen_al_permiso_de_la_persona(self):
         escritura = {t["name"] for t in mcp_server.WRITE_TOOLS}
         self.assertFalse(self.nombres() & escritura)

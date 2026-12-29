@@ -32,6 +32,7 @@ class Sesion(unittest.TestCase):
         datos = self.llamar("session", action="open", timeout=5)
         self.assertEqual(datos["snapshot_id"], self.prof.snapshot_id)
         self.assertEqual(datos["status"], "ready")
+        self.assertGreaterEqual(datos["startup_s"], 0)
         return datos["session_id"]
 
     def test_lotes_separados_en_un_solo_motor_y_cierre_comprobado(self):
@@ -55,6 +56,8 @@ class Sesion(unittest.TestCase):
         self.assertEqual(self.llamar("session", action="status", session_id=sid)["batches"], 2)
         cierre = self.llamar("session", action="close", session_id=sid, timeout=5)
         self.assertTrue(cierre["integrity_verified"])
+        self.assertEqual(cierre["timings"]["samples"], 2)
+        self.assertLessEqual(cierre["timings"]["p50_s"], cierre["timings"]["p95_s"])
         self.llamar("batch_read", False, session_id=sid, requests=[{"op": "plugins"}])
 
     def test_equivalencia_del_worker_con_una_apertura_independiente(self):

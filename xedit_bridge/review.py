@@ -208,7 +208,7 @@ def details(cfg: Config, preview_id: str, cursor: str | None = None) -> dict:
     """El token se entrega únicamente con la última página de la revisión."""
     _, state, report, token = _load(cfg, preview_id)
     text = json.dumps(
-        safety.sanitize({**state["meta"], **report}), ensure_ascii=False, separators=(",", ":")
+        safety.complete({**state["meta"], **report}), ensure_ascii=False, separators=(",", ":")
     )
     result = chunked(text, token, cursor)
     result["preview_id"] = preview_id

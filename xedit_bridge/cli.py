@@ -20,9 +20,9 @@ def _emit(result: RunResult, as_json: bool) -> int:
         "ok": result.ok,
         "duration_s": round(result.duration, 2),
         "session": str(result.session) if result.session else None,
-        "data": safety.sanitize(result.data),
+        "data": safety.complete(result.data),
     }
-    errors = safety.sanitize(result.errors)
+    errors = safety.complete(result.errors)
     if errors:
         payload["errors"] = errors
     if as_json:
@@ -337,7 +337,7 @@ def _execute(args: argparse.Namespace) -> int:
         from .maintenance import clean
 
         report = clean(cfg, args.keep_last, args.unused_admissions, args.apply, args.old_snapshots)
-        print(json.dumps(safety.sanitize(report), indent=2))
+        print(json.dumps(safety.complete(report), indent=2))
         return 0 if report["ok"] else 1
 
     if args.cmd == "admit-snapshot":
@@ -349,7 +349,7 @@ def _execute(args: argparse.Namespace) -> int:
             )
         except (ValueError, OSError, RuntimeError, KeyError) as exc:
             result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-        print(json.dumps(safety.sanitize(result), indent=2))
+        print(json.dumps(safety.complete(result), indent=2))
         return 0 if result.get("ok") else 1
 
     if args.cmd == "export":
@@ -362,7 +362,7 @@ def _execute(args: argparse.Namespace) -> int:
             name=args.name,
             timeout=args.timeout,
         )
-        print(json.dumps(safety.sanitize(report), indent=2, ensure_ascii=False))
+        print(json.dumps(safety.complete(report), indent=2, ensure_ascii=False))
         return 0 if report.get("ok") else 1
 
     if args.cmd in (
@@ -385,7 +385,7 @@ def _execute(args: argparse.Namespace) -> int:
             result = publication.allow_refresh(
                 cfg, args.cmd == "enable-refresh", prune=getattr(args, "prune", False)
             )
-        print(json.dumps(safety.sanitize(result), indent=2, ensure_ascii=False))
+        print(json.dumps(safety.complete(result), indent=2, ensure_ascii=False))
         return 0
 
     if args.cmd in ("enable-ai", "disable-ai"):
@@ -401,7 +401,7 @@ def _execute(args: argparse.Namespace) -> int:
         else:
             permission = authoring.disable(cfg)
         permission["next"] = "Reiniciá el cliente de IA para que vea el cambio."
-        print(json.dumps(safety.sanitize(permission), indent=2, ensure_ascii=False))
+        print(json.dumps(safety.complete(permission), indent=2, ensure_ascii=False))
         return 0
 
     ops = Ops(cfg)
@@ -471,7 +471,7 @@ def _execute(args: argparse.Namespace) -> int:
             output=args.output.absolute() if args.output else None,
             progress=lambda stage: print(f"[{stage}]", file=sys.stderr),
         )
-        print(json.dumps(safety.sanitize(patched.data), indent=2, ensure_ascii=False))
+        print(json.dumps(safety.complete(patched.data), indent=2, ensure_ascii=False))
         return 0 if patched.ok else 1
     if args.cmd == "refresh-snapshot":
         return _emit(ops.refresh_snapshot(args.keep), args.json)
@@ -504,7 +504,7 @@ def _execute(args: argparse.Namespace) -> int:
             args.json,
         )
     if args.cmd == "status":
-        print(json.dumps(safety.sanitize(cfg.status()), indent=2))
+        print(json.dumps(safety.complete(cfg.status()), indent=2))
         return 0
 
     if args.cmd == "selftest":

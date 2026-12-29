@@ -263,6 +263,7 @@ async def sesion(escritura):
         out["audit_only"] = estado["audit_only"]
         cap = await pedir("capabilities")
         assert cap["snapshot_id"]
+        assert set(cap["tools"]) == set(tools)
         vista = await pedir("patch_preview", plan(cambio()))
         assert vista["publishable"] == escritura and "publish" not in vista["stages"]
         if not escritura:

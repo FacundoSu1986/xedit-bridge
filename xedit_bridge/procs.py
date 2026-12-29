@@ -76,6 +76,14 @@ if sys.platform == "win32":
         wintypes.DWORD,
     ]
     _k32.SetInformationJobObject.restype = wintypes.BOOL
+    _k32.QueryInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    _k32.QueryInformationJobObject.restype = wintypes.BOOL
     _k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
     _k32.AssignProcessToJobObject.restype = wintypes.BOOL
     _k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
@@ -118,11 +126,26 @@ class KillOnCloseJob:
         finally:
             _k32.CloseHandle(process)
 
-    def close(self) -> None:
-        """Close the job handle; Windows terminates every process still inside."""
-        if self._handle:
+    def close(self) -> int | None:
+        """Return peak committed bytes, if reported. Never defer process cleanup."""
+        if not self._handle:
+            return None
+        try:
+            info = _ExtendedLimits()
+            if _k32.QueryInformationJobObject(
+                self._handle,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                ctypes.byref(info),
+                ctypes.sizeof(info),
+                None,
+            ):
+                return info.PeakJobMemoryUsed or None
+        except OSError:
+            pass
+        finally:
             _k32.CloseHandle(self._handle)
             self._handle = None
+        return None
 
 
 class _ThreadEntry32(ctypes.Structure):

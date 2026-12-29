@@ -443,7 +443,8 @@ def check(bridge, profile, target, max_errors=500, timeout=None, gate=None):
                 if proc.poll() is None:
                     forced = True
                     runner._kill(proc)
-                job.close()
+                peak = job.close()
+                jobs.observe_peak(peak)
                 job = None
                 watcher.join(timeout=2)
                 if watcher.is_alive():
@@ -461,6 +462,8 @@ def check(bridge, profile, target, max_errors=500, timeout=None, gate=None):
                 forced,
                 expected_plugins=selected,
             )
+            if type(peak) is int and peak > 0:
+                data["peak_job_memory_bytes"] = peak
             text = data.pop("raw_text")
             data["shutdown"] = {
                 "forced": forced,

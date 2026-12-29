@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from xedit_bridge import config, fsx, mcp_server
+from xedit_bridge import config, fsx, jobs, mcp_server
 from xedit_bridge.runner import RunResult
 
 
@@ -52,6 +52,32 @@ class TrabajosPersistentes(unittest.TestCase):
                 break
             args["cursor"] = pagina["next_cursor"]
         self.assertEqual(json.loads(texto)["untrusted_data"]["texto"], valor.replace("\u200b", ""))
+
+    def test_la_recuperacion_no_recorta_claves_largas_de_rutas_distintas(self):
+        ruta = "Estructura muy larga\\" * 13
+        valores = {ruta + "Valor": 1, ruta + "Peso": 2, "C\u200bampo": "a\u202eb"}
+        self.server.ops.plugins.return_value = RunResult(True, {"campos": valores})
+        respuesta = self.server.call("xedit_plugins", {})["structuredContent"]
+        self.assertEqual(respuesta["error_code"], "RESPONSE_TRUNCATED")
+        pagina = self.server.call("xedit_result", {"result_id": respuesta["result_id"]})
+        datos = json.loads(pagina["structuredContent"]["untrusted_data"]["chunk"])
+        self.assertEqual(
+            datos["untrusted_data"]["campos"], {ruta + "Valor": 1, ruta + "Peso": 2, "Campo": "ab"}
+        )
+
+    def test_informa_el_mayor_pico_de_los_motores_y_lo_conserva(self):
+        def abrir(*args, **kwargs):
+            for memoria in [None, 100, 0, 125, 80]:
+                jobs.observe_peak(memoria)
+            return RunResult(True, {})
+
+        self.server.ops.plugins.side_effect = abrir
+        respuesta = self.server.call("xedit_plugins", {})["structuredContent"]
+        self.assertEqual(respuesta["peak_job_memory_bytes"], 125)
+        otra = mcp_server.Server()
+        resumen = otra.call("xedit_jobs", {})["structuredContent"]["untrusted_data"]
+        self.assertEqual(resumen["jobs"][0]["peak_job_memory_bytes"], 125)
+        self.assertEqual(resumen["timings"]["xedit_plugins"]["peak_job_memory_bytes"], 125)
 
     def test_cancelar_en_una_etapa_no_permite_llegar_a_publicar(self):
         arrancado, seguir = threading.Event(), threading.Event()
