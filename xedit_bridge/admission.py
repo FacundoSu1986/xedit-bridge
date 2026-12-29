@@ -781,6 +781,11 @@ def snapshot_for(cfg: cfgmod.Config, snapshot_id: str | None = None) -> cfgmod.P
         or not isinstance(manifest.get("masters"), dict)
     ):
         raise ValueError("Invalid snapshot manifest")
+    # Una captura antigua puede tener el índice de B y el manifiesto de A.
+    if any(k in pointer and pointer[k] != manifest.get(k) for k in ("profile", "instance")):
+        raise labgate.IntegrityChanged(
+            "Snapshot origin mismatch. Repeat admit-snapshot with the intended profile."
+        )
     names = [_plugin_name(n) for n in manifest["load_order"]]
     if not names or len(names) != len({n.lower() for n in names}):
         raise ValueError("Inconsistent snapshot load order")
@@ -861,7 +866,7 @@ def admit_snapshot(
         load_order = load_order_from_data(table, creation_club(data_dir.absolute().parent))
         folders, inis = [data_dir], _game_inis(None, None)
         listed = load_order
-        instance_name: str | None = str(data_dir.absolute())
+        instance_name: str | None = str(data_dir.resolve())
         profile_name: str | None = None
         source = "data"
     else:
@@ -874,7 +879,7 @@ def admit_snapshot(
         load_order = validate_load_order(table, listed, cc)
         folders, inis = _folders(view, profile), _game_inis(view, profile)
         listed = [*listed, *CORE, *cc]
-        instance_name = str(Path(instance).absolute())
+        instance_name = str(Path(instance).resolve())
         profile_name = profile
         source = "mo2"
     mutex = locks.ProcessMutex(locks.name_for(cfg.root))
@@ -927,8 +932,13 @@ def _publish_snapshot(
             previous = snapshot_for(cfg, index["last"])
         except (ValueError, OSError, RuntimeError):
             previous = None
+    # El origen forma parte de la identidad aunque plugins y textos coincidan byte a byte.
+    origin = labgate.read(previous.data_path.parent / "manifest.json") if previous else {}
     reuse = (
         previous is not None
+        and origin.get("source") == source
+        and origin.get("instance") == instance_name
+        and origin.get("profile") == profile_name
         and previous.load_order == names
         and previous.masters == masters_map
         and all(previous.entries[n]["sha256"] == original[n]["sha256"] for n in names)

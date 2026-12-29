@@ -1,0 +1,105 @@
+"""Regresiones de procedencia de capturas, versiones e identidad de registros."""
+
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from tests.fixtures import Mo2Fixture, plugin
+from tests.simulador.ejecutar import host
+from tests.simulador.puente import perfil, simulado
+from tests.test_authoring import mundo
+from xedit_bridge import admission, labgate, locks, ops
+from xedit_bridge.config import Config
+
+
+class Procedencia(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.cfg = Config(self.root / "root", {})
+        self.cfg.root.mkdir()
+        self.enterContext(patch.object(locks.ProcessMutex, "acquire", return_value=True))
+        self.enterContext(patch.object(labgate, "check_product"))
+        self.enterContext(patch.object(labgate, "check_admitted"))
+
+    def test_perfiles_identicos_se_recapturan_desde_el_elegido(self):
+        mo2 = Mo2Fixture(self.root)
+        mo2.put_game("Mod.esp", plugin(["Skyrim.esm"]))
+        mo2.put_game("Nuevo.esp", plugin(["Skyrim.esm"]))
+        a = mo2.base / "profiles" / "P"
+        b = a.with_name("B")
+        (a / "plugins.txt").write_text("*Mod.esp\n", encoding="utf-8")
+        shutil.copytree(a, b)
+
+        def capturar(nombre):
+            return admission.admit_snapshot(mo2.base, nombre, self.cfg, language="english")[
+                "snapshot_id"
+            ]
+
+        primero = capturar("P")
+        segundo = capturar("B")
+        with self.subTest("una captura por origen"):
+            self.assertNotEqual(primero, segundo)
+        with self.subTest("procedencia inmutable"):
+            self.assertEqual(admission.snapshot_info(self.cfg, primero)["profile"], "P")
+            self.assertEqual(admission.snapshot_info(self.cfg, segundo)["profile"], "B")
+        with self.subTest("el mismo origen se reutiliza"):
+            self.assertEqual(capturar("B"), segundo)
+
+        (b / "plugins.txt").write_text("*Mod.esp\n*Nuevo.esp\n", encoding="utf-8")
+        resultado = ops.Ops(self.cfg).refresh_snapshot()
+        self.assertTrue(resultado.ok, resultado.errors)
+        self.assertIn("Nuevo.esp", resultado.data["load_order"])
+        self.assertEqual(admission.snapshot_info(self.cfg)["profile"], "B")
+
+    def test_cambiar_de_instancia_con_el_mismo_perfil_cambia_el_origen(self):
+        for carpeta in ("uno", "dos"):
+            mo2 = Mo2Fixture(self.root / carpeta)
+            mo2.put_game("Mod.esp", plugin(["Skyrim.esm"]))
+            (mo2.base / "profiles" / "P" / "plugins.txt").write_text("*Mod.esp\n", encoding="utf-8")
+            admission.admit_snapshot(mo2.base, "P", self.cfg, language="english")
+            self.assertEqual(Path(admission.snapshot_info(self.cfg)["instance"]), mo2.base)
+
+
+@unittest.skipUnless(host(), "Requiere el intérprete compilado (ver tests/simulador)")
+class Identidad(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        cfg = Config(Path(tmp.name).resolve() / "root", {})
+        cfg.root.mkdir()
+        modelo = mundo()
+        # Un segundo ligero hace visible la diferencia entre FE001801 y el ID local 000801.
+        otro = modelo.archivo("OtroLigero.esp", ["Skyrim.esm"], ligero=True)
+        otro.nuevo("MISC", 0x801).agregar("EDID").v = "OtroLingote"
+        self.enterContext(simulado(cfg, perfil(cfg, modelo)))
+        self.api = ops.Ops(cfg)
+
+    def test_editor_id_con_version_explicita_no_cae_en_un_master(self):
+        esperado = self.api.record("IronSword", plugin="Armas.esp")
+        self.assertTrue(esperado.ok, esperado.errors)
+        self.assertEqual(esperado.data["record"][0]["file"], "Armas.esp")
+        self.assertFalse(self.api.record("IronSword", plugin="Ligero.esp").ok)
+
+    def test_query_distingue_la_clave_estable_de_la_version_que_gana(self):
+        resultado = self.api.query("WEAP", edid_contains="IronSword")
+        self.assertTrue(resultado.ok, resultado.errors)
+        (fila,) = resultado.data["records"]
+        self.assertEqual(fila["file"], "Armas.esp")
+        self.assertEqual(fila.get("record_key"), "Skyrim.esm:012EB7")
+        lectura = self.api.record(fila["record_key"], plugin=fila["file"])
+        self.assertTrue(lectura.ok, lectura.errors)
+        self.assertEqual(lectura.data["record"][0]["edid"], "IronSword")
+
+    def test_query_de_ligeros_excluye_el_indice_del_formid_local(self):
+        resultado = self.api.query("MISC", edid_contains="OtroLingote")
+        self.assertTrue(resultado.ok, resultado.errors)
+        (fila,) = resultado.data["records"]
+        self.assertEqual(fila["formid"], "FE001801")
+        self.assertEqual(fila.get("record_key"), "OtroLigero.esp:000801")
+        lectura = self.api.record(fila["record_key"])
+        self.assertTrue(lectura.ok, lectura.errors)
+        self.assertEqual(lectura.data["record"][0]["edid"], "OtroLingote")

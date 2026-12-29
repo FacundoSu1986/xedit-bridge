@@ -145,7 +145,9 @@ def _clear(folder: Path, allowed: set[str], directories: set[str], apply: bool) 
                 if labgate.signature(item) != files[item]:
                     raise labgate.IntegrityChanged("La copia cambió durante la limpieza")
                 attributes = item.stat()
-                readonly = attributes.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+                readonly = (
+                    getattr(attributes, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY
+                )
                 if readonly:
                     item.chmod(stat.S_IWRITE)
                 try:

@@ -264,7 +264,7 @@ end;
 
   strict = True is for anything that writes or copies: the result is always a
   record owned by aFile, otherwise it fails. strict = False (read-only) may
-  return the record from the plugin that defines it; callers report that. }
+  resolve a local id injected into the specified file; callers report that. }
 function XB_ResolveIn(aFile: IInterface; const hex: string; strict: Boolean): IInterface;
 var
   fid: Cardinal;
@@ -309,11 +309,8 @@ begin
     Result := o;
     Exit;
   end;
-  if strict then
-    XB_Fail('record ' + hex + ' belongs to ' + got + ', not ' + want +
-      ' (no override there) - refusing to edit it (create an override first)')
-  else
-    Result := r;
+  XB_Fail('record ' + hex + ' belongs to ' + got + ', not ' + want +
+    ' (no override there)');
 end;
 
 { Read-only lookup: may return a record owned by another plugin. }
@@ -433,6 +430,30 @@ begin
   end;
 end;
 
+{ El propietario del FormID puede no coincidir con el primer archivo que
+  define el registro (inyecciones). Nunca guardar la posicion FE del perfil. }
+procedure XB_Identity(r: IInterface; obj: TJsonObject);
+var
+  root, owner: IInterface;
+  hx, local: string;
+  slot: Integer;
+begin
+  root := MasterOrSelf(r);
+  owner := GetFile(root);
+  slot := XB_Hex(Copy(IntToHex(FormID(root), 8), 1, 2));
+  if slot < MasterCount(owner) then
+    owner := MasterByIndex(owner, slot);
+  hx := IntToHex(GetLoadOrderFormID(r), 8);
+  if Copy(hx, 1, 2) = 'FE' then
+    local := '000' + Copy(hx, 6, 3)
+  else
+    local := Copy(hx, 3, 6);
+  obj.S['origin_file'] := GetFileName(owner);
+  obj.S['local_id'] := local;
+  obj.S['record_key'] := GetFileName(owner) + ':' + local;
+  obj.S['winner_file'] := GetFileName(GetFile(WinningOverride(root)));
+end;
+
 { Conflict level of the whole record, as xEdit colours it. }
 function XB_Level(e: IInterface): string;
 var
@@ -532,6 +553,7 @@ begin
         else begin
           it := arr.AddObject;
           it.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
+          XB_Identity(r, it);
           it.S['sig'] := s;
           it.S['edid'] := XB_Edid(r);
           it.S['file'] := GetFileName(GetFile(r));
@@ -558,6 +580,7 @@ begin
   it := arr.AddObject;
   it.S['file'] := GetFileName(GetFile(e));
   it.S['formid'] := IntToHex(GetLoadOrderFormID(e), 8);
+  XB_Identity(e, it);
   it.S['sig'] := Signature(e);
   it.S['edid'] := XB_Edid(e);
   it.I['load_order'] := GetLoadOrder(GetFile(e));
@@ -611,6 +634,7 @@ begin
         else begin
           it := arr.AddObject;
           it.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
+          XB_Identity(r, it);
           it.S['sig'] := s;
           it.S['edid'] := XB_Edid(r);
           it.S['file'] := GetFileName(GetFile(r));
@@ -883,6 +907,7 @@ def body_record(
     if Assigned(r) then begin
       it := XB_R.A['record'].AddObject;
       it.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
+      XB_Identity(r, it);
       it.S['sig'] := Signature(r);
       it.S['edid'] := EditorID(r);
       it.S['file'] := GetFileName(GetFile(r));
@@ -904,6 +929,7 @@ def body_conflict(
     plugin: str | None,
     fields: Iterable[tuple[str, str]] | None = None,
     max_nodes: int = 400,
+    version: str | None = None,
 ) -> str:
     """Full override chain for one record: master + overrides, winner marked.
 
@@ -914,9 +940,10 @@ def body_conflict(
     paths = [path for _key, path in (fields or [])]
     field_spec = "|".join(paths)
     return f"""
-    {_find(kind, ident, plugin)}
+    {_find(kind, ident, plugin, version)}
     if Assigned(r) then begin
       XB_R.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
+      XB_Identity(r, XB_R);
       XB_R.S['sig'] := Signature(r);
       try
         XB_R.S['edid'] := EditorID(r);
@@ -975,7 +1002,7 @@ def body_conflicts_scan(
 
 
 def _lookup(kind: str, ident: str) -> str:
-    call = "XB_RecAny" if kind == "formid" else "XB_RecByEdidAny"
+    call = "XB_RecAny" if kind == "formid" else "XB_RecByEdid"
     return f"{call}(f, {pliteral(ident)})"
 
 
@@ -1018,6 +1045,7 @@ def body_element(
     {_find(kind, ident, plugin, version)}
     if Assigned(r) then begin
       XB_R.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
+      XB_Identity(r, XB_R);
       XB_R.S['sig'] := Signature(r);
       XB_R.S['edid'] := XB_Edid(r);
       XB_R.S['file'] := GetFileName(GetFile(r));
@@ -1048,6 +1076,7 @@ def body_element(
         if Assigned(t) then begin
           it := XB_R.O['links_to'];
           it.S['formid'] := IntToHex(GetLoadOrderFormID(t), 8);
+          XB_Identity(t, it);
           it.S['sig'] := Signature(t);
           it.S['edid'] := XB_Edid(t);
           it.S['file'] := GetFileName(GetFile(MasterOrSelf(t)));
@@ -1080,6 +1109,7 @@ def body_references(ident: str, kind: str, plugin: str | None, limit: int = 100)
       r := MasterOrSelf(r);
       s := GetFileName(GetFile(r));
       XB_R.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
+      XB_Identity(r, XB_R);
       XB_R.S['sig'] := Signature(r);
       XB_R.S['edid'] := XB_Edid(r);
       XB_R.S['master_file'] := s;
@@ -1099,6 +1129,7 @@ def body_references(ident: str, kind: str, plugin: str | None, limit: int = 100)
           c := ReferencedByIndex(r, i);
           it := arr.AddObject;
           it.S['formid'] := IntToHex(GetLoadOrderFormID(c), 8);
+          XB_Identity(c, it);
           it.S['sig'] := Signature(c);
           it.S['edid'] := XB_Edid(c);
           it.S['file'] := GetFileName(GetFile(c));
