@@ -51,7 +51,7 @@ class Documentacion(unittest.TestCase):
         texto = self.textos["README.md"]
         self.assertIn(f"# xEdit Bridge {__version__}", texto)
         tabla = re.findall(r"^\| `(xedit_\w+)` \|", texto, re.M)
-        tools = [*mcp_server.TOOLS, *mcp_server.WRITE_TOOLS]
+        tools = [*mcp_server.TOOLS, *mcp_server.WRITE_TOOLS, mcp_server.REFRESH_TOOL]
         self.assertEqual(sorted(tabla), sorted(t["name"] for t in tools))
 
 

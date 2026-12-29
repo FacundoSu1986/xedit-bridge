@@ -553,16 +553,30 @@ class Ops:
         timeout: int | None = None,
         output=None,
         progress=None,
+        snapshot_id: str | None = None,
     ) -> RunResult:
         """Create a new plugin from a plan, verified before it is published."""
         from . import authoring
 
         if not isinstance(preview, bool) or not isinstance(replace, bool):
             return RunResult(ok=False, error="preview and replace must be true or false")
+        if preview:
+            from . import review
+
+            report = review.prepare(
+                self.cfg,
+                plan,
+                replace=replace,
+                snapshot_id=snapshot_id,
+                timeout=timeout,
+                progress=progress,
+            )
+            return RunResult(ok=bool(report["ok"]), data=report)
         report = authoring.build(
             self.cfg,
             plan,
             preview=preview,
+            snapshot_id=snapshot_id,
             replace=replace,
             timeout=timeout,
             output=output,
@@ -570,13 +584,22 @@ class Ops:
         )
         return RunResult(ok=bool(report["ok"]), data=report)
 
-    def refresh_snapshot(self, keep: int = 2) -> RunResult:
+    def refresh_snapshot(self, keep: int | None = 2, *, grant: dict | None = None) -> RunResult:
         """Repeat the last capture so new queries see the current mods."""
-        from . import admission, maintenance
+        from . import admission, maintenance, publication
 
         try:
+            if grant is not None and publication.refresh_grant(self.cfg) != grant:
+                raise ValueError("Permiso de recaptura revocado")
             data = admission.recapture(self.cfg)
-            data["removed_snapshots"] = maintenance.prune_snapshots(self.cfg, keep)
+            if grant is not None and publication.refresh_grant(self.cfg) != grant:
+                keep = None
+                data["warning"] = (
+                    "Permiso revocado durante la captura. Se conservaron todas las copias."
+                )
+            data["removed_snapshots"] = (
+                maintenance.prune_snapshots(self.cfg, keep) if keep is not None else []
+            )
         except (ValueError, OSError, RuntimeError) as exc:
             return RunResult(ok=False, error=str(exc))
         return RunResult(ok=True, data=data)

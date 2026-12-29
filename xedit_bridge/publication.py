@@ -32,6 +32,14 @@ def settings(cfg: Config) -> dict[str, Any] | None:
     if not path.is_file():
         return None
     data = fsx.read(path)
+    # Un permiso antiguo carece de identidad y de alcance. La actualización vuelve a lectura.
+    if (
+        isinstance(data, dict)
+        and data.get("format") == 1
+        and isinstance(data.get("output"), str)
+        and Path(data["output"]).is_absolute()
+    ):
+        return None
     if (
         not isinstance(data, dict)
         or data.get("format") != 2
@@ -126,6 +134,8 @@ def disable(cfg: Config) -> dict:
         path = cfg.root / SETTINGS
         fsx.physical(path)
         path.unlink(missing_ok=True)
+        fsx.physical(cfg.root / REFRESH)
+        (cfg.root / REFRESH).unlink(missing_ok=True)
     return {"ok": True, "enabled": False}
 
 
@@ -310,3 +320,46 @@ def commit(
             except (OSError, RuntimeError) as exc:
                 report.setdefault("warnings", []).append(f"Publicado. Limpieza pendiente: {exc}")
     return {"path": str(target), "sha256": sha256, "bytes": source.stat().st_size}
+
+
+REFRESH = "refresh-permission.json"
+
+
+def refresh_grant(cfg: Config) -> dict | None:
+    path = cfg.root / REFRESH
+    fsx.physical(path)
+    if not path.exists():
+        return None
+    data = fsx.read(path)
+    if (
+        not isinstance(data, dict)
+        or data.get("format") != 1
+        or not isinstance(data.get("prune"), bool)
+    ):
+        raise ValueError("Permiso de recaptura inválido")
+    return data
+
+
+def allow_refresh(cfg: Config, enabled: bool, *, prune: bool = False) -> dict:
+    with locks.exclusive(cfg.root):
+        path = cfg.root / REFRESH
+        fsx.physical(path)
+        if enabled:
+            fsx.replace(path, {"format": 1, "grant": uuid4().hex, "prune": prune})
+        else:
+            path.unlink(missing_ok=True)
+    return {"ok": True, "refresh": enabled, "prune": enabled and prune}
+
+
+def permissions(cfg: Config) -> dict:
+    grant = settings(cfg)
+    refresh = refresh_grant(cfg)
+    return {
+        "read": True,
+        "preview": True,
+        "create": bool(grant),
+        "replace": bool(grant and grant["replace"]),
+        "approval_required": bool(grant and grant["approval"]),
+        "refresh": bool(refresh),
+        "prune": bool(refresh and refresh["prune"]),
+    }

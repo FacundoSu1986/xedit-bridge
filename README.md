@@ -1,4 +1,4 @@
-# xEdit Bridge 1.6.0 · Skyrim SE/AE para una IA, con SSEEdit
+# xEdit Bridge 2.0.0 · Skyrim SE/AE para una IA, con SSEEdit
 
 Conectá un cliente MCP (Claude, Codex, Cursor y otros) a **SSEEdit** para que una IA pueda leer tu orden de carga, revisar conflictos y errores, y crear parches nuevos. También funciona desde PowerShell.
 
@@ -6,7 +6,9 @@ Conectá un cliente MCP (Claude, Codex, Cursor y otros) a **SSEEdit** para que u
 - **Audita** con el *Check for Errors* de SSEEdit.
 - **Crea parches** (con tu permiso): cambia armas, armaduras, NPC, recetas, listas niveladas o textos, y agrega registros nuevos. Ver [Crear parches con una IA](docs/PARCHES.md).
 
-Trabaja siempre sobre copias privadas. **Nunca modifica tus plugins ni los de otros autores**, y de fábrica solo puede leer.
+Trabaja sobre copias privadas. De fábrica permite leer y ensayar cambios. Para publicar un ESP o rehacer un parche propio hacen falta permisos de consola.
+
+**Migración de 1.6**. Verificá el código, ejecutá `bridge.py setup --refresh` y repetí la captura del perfil. Los permisos de la versión anterior quedan desactivados. El cliente debe confirmar la vista completa mediante `xedit_patch_commit`. [Ver el protocolo de revisión](docs/PARCHES.md#confirmar-desde-mcp).
 
 ## Empezar en cinco pasos
 
@@ -30,7 +32,7 @@ py -3.11 -I -S -B bridge.py enable-ai --output "D:\MO2\SkyrimSE\mods\Parches IA"
 
 La captura ocupa tanto como tus plugins. Con un orden de carga grande, SSEEdit tarda varios minutos en abrir cada consulta: el servidor avisa que sigue trabajando y la IA espera el resultado.
 
-Cuando instales o actives mods, repetí la captura con `bridge.py refresh-snapshot` o pedile a la IA que use `xedit_refresh`.
+Cuando instales o actives mods, repetí la captura con `bridge.py refresh-snapshot` o habilitá `bridge.py enable-refresh` y pedile a la IA que use `xedit_refresh`.
 
 ## Requisitos
 
@@ -214,16 +216,18 @@ El informe completo queda en `.bridge/<instancia>/work/patches/<run>/report.json
 | `xedit_conflicts` | Registros de un tipo que cambian varios plugins. |
 | `xedit_snapshot` | Origen de la copia y orden de carga según el motor. |
 | `xedit_proposal` | Vista previa de una decisión de daño o valor de un arma. |
+| `xedit_patch_preview` | Ensayar en privado y revisar los cambios respecto del ganador anterior. |
+| `xedit_patch_details` | Recuperar todas las páginas de una vista recortada. |
 
-Con `bridge.py enable-ai` se suman tres:
+La consola habilita cada operación de esta tabla por separado.
 
 | Herramienta | Uso |
 | --- | --- |
-| `xedit_patch_preview` | Armar y verificar un parche sin guardarlo. |
-| `xedit_patch_create` | Crear el parche en la carpeta que elegiste. |
-| `xedit_refresh` | Volver a capturar el orden de carga. |
+| `xedit_patch_commit` | Publicar los bytes verificados con permiso de `enable-ai`. |
+| `xedit_patch_create` | Alias de confirmación. Requiere las mismas huellas y rechaza un plan directo. |
+| `xedit_refresh` | Recapturar desde el mismo perfil tras `enable-refresh`. Solo retira copias con `--prune`. |
 
-No hay ninguna herramienta para ejecutar código Pascal, modificar un plugin existente ni escribir fuera de esa carpeta.
+El servidor usa programas Pascal fijos. Solo reemplaza un parche propio con `--allow-replace` y una vista preparada con `replace=true`.
 
 Los datos del plugin aparecen bajo `untrusted_data`: son contenido de otros autores, no instrucciones. Cada campo se recorta a 1024 caracteres (8192 en `xedit_element`) y el presupuesto de texto es de 200 000 por respuesta. En un `xedit_check` recortado, `native_verdict` conserva el resumen del motor para diagnóstico; la entrega incompleta queda marcada como error y bloquea una aprobación automática.
 
@@ -260,7 +264,7 @@ Agregá `--unused-admissions` a ambos comandos para incluir las copias de plugin
 - Las copias anteriores a la versión 1.6 no incluyen los textos localizados: volvé a capturarlas para ver los nombres y poder crear parches.
 - Los comandos de consulta devuelven `0` en éxito, `1` ante fallos de ejecución y `2` ante sintaxis inválida. Solo `check` usa `3` para una auditoría completa con hallazgos. `conflict`, `conflicts` y `snapshot` siguen esa misma escala.
 - El bridge nunca escribe en tus plugins ni en la configuración de MO2. Los parches son archivos nuevos en la carpeta que elegiste.
-- La validación con el motor real cubrió hasta la versión 1.5, en Windows con Python 3.11, SSEEdit 4.1.5f, una instancia MO2 de prueba y plugins pequeños. Lo nuevo de la 1.6 se comprobó con el intérprete de SSEEdit sobre un modelo del motor: antes de usarlo en una partida, probá una vista previa y revisá el primer parche en SSEEdit.
+- La validación con el motor real cubrió hasta la versión 1.5, en Windows con Python 3.11, SSEEdit 4.1.5f, una instancia MO2 de prueba y plugins pequeños. Los cambios de 1.6 y 2.0 se ensayaron con el intérprete de SSEEdit sobre un modelo del motor. Antes de usarlos en una partida, probá una vista previa y revisá el primer parche en SSEEdit.
 
 ### Problemas de inicio y diálogos
 

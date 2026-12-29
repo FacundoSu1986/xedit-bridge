@@ -1,10 +1,10 @@
 # Crear parches con una IA
 
-El bridge puede crear plugins **nuevos** a partir de un pedido en lenguaje común. Nunca modifica un plugin existente: si querés cambiar un arma de otro mod, crea un parche que la sobrescribe. Es la práctica recomendada en Skyrim, porque se desactiva desde Mod Organizer 2 sin tocar los originales.
+El bridge puede crear plugins **nuevos** a partir de un pedido en lenguaje común. Conserva intactos los plugins de origen. Si querés cambiar un arma de otro mod, crea un parche que la sobrescribe. Es la práctica recomendada en Skyrim, porque se desactiva desde Mod Organizer 2 sin tocar los originales.
 
 ## Habilitarlo (una vez)
 
-De fábrica la IA solo puede leer. El permiso lo da una persona desde la consola y elige la carpeta. Lo más cómodo es un mod vacío de MO2:
+De fábrica la IA puede leer y ensayar en privado. El permiso lo da una persona desde la consola y elige la carpeta. Lo más cómodo es un mod vacío de MO2:
 
 ```powershell
 py -3.11 -I -S -B bridge.py enable-ai --output "D:\MO2\SkyrimSE\mods\Parches IA"
@@ -30,9 +30,15 @@ La carpeta no puede tener plugins de otro origen, y no se acepta la carpeta `Dat
 4. **Check for Errors.** Un error nuevo cancela el parche. Los que ya traía el registro original se informan aparte.
 5. **Publicación.** Recién entonces el plugin aparece en tu carpeta.
 
-`xedit_patch_preview` hace los pasos 1 a 4 y muestra cada campo antes y después, sin guardar nada.
+## Confirmar desde MCP
 
-Después **activá el plugin en MO2**, en la posición que indica `must_load_after`, y pedile a la IA que actualice la copia (`xedit_refresh`).
+1. Pedí `xedit_patch_preview` con el plan y el `snapshot_id`. El puente guarda el ESP verificado en privado. La vista vence al cabo de una hora. Una vista realizada sin permiso o sobre una captura histórica sirve para ensayo y requiere una nueva vista para publicar.
+2. Leé `records`, `warnings` y `must_load_after`. `changes` compara con el ganador anterior. `source_changes` compara con la versión elegida como base. Si aparece `RESPONSE_TRUNCATED`, pedí `xedit_patch_details` con `preview_id`. Concatená los `chunk` en orden, usando cada `next_cursor` como `cursor`, y leé el JSON completo. Solo la última página trae `review_token`.
+3. Para exigir aprobación humana en cada envío, usá `enable-ai --require-approval` al habilitar. La persona revisa el plan y el informe con `bridge.py preview-info --id ID` y aprueba por consola con `bridge.py approve-preview --id ID --review-token HUELLA`. Esta acción no está expuesta por MCP.
+4. Con `publishable=true` y la vista revisada, enviá a `xedit_patch_commit` los valores recibidos de `preview_id`, `snapshot_id`, `artifact_sha256`, `expected_target_sha256` y `review_token`. Sumá una `idempotency_key` nueva por operación. El destino libre se indica con el valor JSON `null`. Repetí exactamente el mismo pedido si se cortó la conexión. `xedit_patch_create` acepta este mismo contrato desde 2.0.
+5. **Activá el plugin en MO2** después de todos los indicados por `must_load_after`. Volvé a capturar con `bridge.py refresh-snapshot` o autorizá `xedit_refresh` con `bridge.py enable-refresh`. Comprobá el orden y el ganador.
+
+El permiso se vuelve a validar al entrar en la publicación. Una revocación anterior a ese punto invalida la vista aunque se vuelva a autorizar la misma carpeta. Si la publicación ya tiene el bloqueo, la revocación espera a que termine. Ante un cierre abrupto, `bridge.py recover-publication` reconcilia los archivos con el historial. También ocurre antes del siguiente envío. Ante una edición externa, conservá ambos archivos y revisá el diagnóstico.
 
 ## Formato del plan
 
@@ -95,9 +101,9 @@ Las rutas son las que muestra `xedit_record`. `xedit_element` lista las opciones
 
 ## Rehacer un parche
 
-Con `replace` (o `--replace`) se rehace un parche creado por el bridge. Hay que enviar el plan completo. La versión anterior queda guardada junto al informe. Si editaste el archivo con otra herramienta, el bridge no lo reemplaza.
+Con `enable-ai --allow-replace` y `replace=true` en la vista (o `patch --replace` desde la consola) se rehace un parche creado por el bridge. Hay que enviar el plan completo. La versión anterior queda guardada junto al informe. Si editaste el archivo con otra herramienta, el bridge no lo reemplaza.
 
-Si ya jugaste con el parche, **agregá los registros nuevos al final** y no quites los del medio: el juego los identifica por su número, que depende del orden.
+**Agregá los registros nuevos al final** y mantené las claves anteriores. El puente bloquea cambios de FormID, firma, EditorID, condición ESL y eliminaciones de identidades publicadas.
 
 ## Fuera de alcance
 

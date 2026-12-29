@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from xedit_bridge import authoring, config, mcp_server, native, safety
+from xedit_bridge import authoring, config, mcp_server, native, publication, safety
 from xedit_bridge.runner import RunResult
 
 
@@ -97,6 +97,10 @@ class Transporte(unittest.TestCase):
 
 class Servidor(unittest.TestCase):
     OPERACIONES = {
+        "xedit_patch_preview": (
+            "patch",
+            {"name": "A.esp", "records": [{"record": "IronSword", "from": "Skyrim.esm"}]},
+        ),
         "xedit_plugins": ("plugins", {}),
         "xedit_plugin_contents": ("contents", {"plugin": "Prueba.esp"}),
         "xedit_element": ("element", {"ident": "Prueba.esp:000804"}),
@@ -128,7 +132,8 @@ class Servidor(unittest.TestCase):
                 t["name"]: t["inputSchema"]["properties"] for t in self.servidor.tools()
             }
             self.assertEqual(
-                set(herramientas), set(self.OPERACIONES) | {"xedit_status", "xedit_job"}
+                set(herramientas),
+                set(self.OPERACIONES) | {"xedit_status", "xedit_job", "xedit_patch_details"},
             )
             self.assertNotIn("timeout", herramientas["xedit_status"])
             for nombre, (metodo, argumentos) in self.OPERACIONES.items():
@@ -345,7 +350,15 @@ class Escritura(unittest.TestCase):
         self.servidor.ops.patch.assert_not_called()
         authoring.enable(self.cfg, self.raiz / "Parches")
         self.assertTrue(escritura <= self.nombres())
+        self.assertFalse(self.cfg.status()["audit_only"])
+        self.assertFalse(self.cfg.status()["permissions"]["replace"])
+        self.assertTrue(self.servidor.dispatch("xedit_refresh", {})["isError"])
+        publication.allow_refresh(self.cfg, True)
         self.assertFalse(self.servidor.dispatch("xedit_refresh", {})["isError"])
+        self.assertIsNone(self.servidor.ops.refresh_snapshot.call_args.kwargs["keep"])
+        for t in self.servidor.tools():
+            if t["name"] in escritura | {"xedit_refresh"}:
+                self.assertTrue(t["annotations"]["destructiveHint"])
         authoring.disable(self.cfg)
         self.assertFalse(self.nombres() & escritura)
         self.assertTrue(self.servidor.dispatch("xedit_refresh", {})["isError"])
@@ -357,10 +370,12 @@ class Escritura(unittest.TestCase):
         self.assertEqual(llamada.args[0], self.PLAN)
         self.assertTrue(llamada.kwargs["preview"])
         como_texto = dict(self.PLAN, records=json.dumps(self.PLAN["records"]), replace=True)
-        self.servidor.dispatch("xedit_patch_create", como_texto)
+        self.assertTrue(self.servidor.dispatch("xedit_patch_create", como_texto)["isError"])
+        self.servidor.ops.patch.assert_called_once()
+        self.servidor.dispatch("xedit_patch_preview", como_texto)
         llamada = self.servidor.ops.patch.call_args
         self.assertEqual(llamada.args[0], self.PLAN)
-        self.assertEqual((llamada.kwargs["preview"], llamada.kwargs["replace"]), (False, True))
+        self.assertEqual((llamada.kwargs["preview"], llamada.kwargs["replace"]), (True, True))
 
     def test_el_ejemplo_de_la_descripcion_es_un_plan_valido(self):
         ejemplo = json.loads(mcp_server._EXAMPLE.split("Example: ")[1])

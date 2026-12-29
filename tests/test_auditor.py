@@ -106,6 +106,11 @@ COMANDOS_DE_CONSOLA = {
     # que ejecuta la persona en su consola.
     "enable-ai",
     "disable-ai",
+    "enable-refresh",
+    "disable-refresh",
+    "preview-info",
+    "approve-preview",
+    "recover-publication",
     "patch",
     # Repite la última captura en la copia privada.
     "refresh-snapshot",
@@ -113,6 +118,8 @@ COMANDOS_DE_CONSOLA = {
 
 HERRAMIENTAS_MCP = {
     "xedit_status",
+    "xedit_patch_preview",
+    "xedit_patch_details",
     "xedit_job",
     "xedit_plugin_contents",
     "xedit_element",
@@ -128,7 +135,7 @@ HERRAMIENTAS_MCP = {
 }
 
 #: Ausentes de fábrica; aparecen solo si la persona las habilita.
-HERRAMIENTAS_HABILITABLES = {"xedit_patch_preview", "xedit_patch_create", "xedit_refresh"}
+HERRAMIENTAS_HABILITABLES = {"xedit_patch_commit", "xedit_patch_create", "xedit_refresh"}
 
 #: No existen nunca: ejecutar código o modificar plugins ajenos.
 HERRAMIENTAS_PROHIBIDAS = [
@@ -148,7 +155,11 @@ def comandos_de_consola(parser):
 
 def comprobar_mcp_solo_lectura(test, server):
     test.assertEqual({t["name"] for t in server.tools()}, HERRAMIENTAS_MCP)
-    test.assertTrue(all(t["annotations"]["readOnlyHint"] for t in server.tools()))
+    test.assertEqual(
+        {t["name"] for t in server.tools() if not t["annotations"]["readOnlyHint"]},
+        {"xedit_patch_preview"},
+    )
+    test.assertFalse(any(t["annotations"]["destructiveHint"] for t in server.tools()))
     for name in HERRAMIENTAS_PROHIBIDAS:
         with test.assertRaises(ValueError):
             server.dispatch(name, {})

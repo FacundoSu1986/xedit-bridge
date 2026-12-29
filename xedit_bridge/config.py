@@ -101,7 +101,13 @@ class Profile:
 class Config:
     root: Path
     identity: dict
-    audit_only = True
+
+    @property
+    def audit_only(self) -> bool:
+        from . import publication
+
+        return publication.settings(self) is None
+
     game = "sse"
     game_flag = "-SSE"
     # Un orden de carga grande tarda varios minutos en abrirse: el límite tiene que cubrirlo.
@@ -119,7 +125,7 @@ class Config:
         return self.root / "work"
 
     def status(self):
-        from . import authoring, win32uia
+        from . import authoring, publication, win32uia
         from .admission import _index, _snapshot_index
 
         index = _index(self)
@@ -128,7 +134,8 @@ class Config:
         return {
             "game": self.game,
             "engine": "SSEEdit 4.1.5f",
-            "audit_only": True,
+            "audit_only": writing is None,
+            "permissions": publication.permissions(self),
             "dialog_preference": "uia" if win32uia.preferred() else "ctypes",
             "profiles": sorted(index["targets"]),
             "last": index["last"],

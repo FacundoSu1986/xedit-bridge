@@ -171,7 +171,25 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="carpeta propia para los parches, por ejemplo <MO2>\\mods\\Parches IA",
     )
-    _sub(sub, "disable-ai", "volver al modo de solo lectura")
+    en.add_argument(
+        "--require-approval",
+        action="store_true",
+        help="exigir una aprobación local para cada vista previa",
+    )
+    _sub(sub, "disable-ai", "revocar escritura y recaptura por MCP")
+    rf = _sub(
+        sub, "enable-refresh", "permitir recaptura por MCP sin habilitar escritura de plugins"
+    )
+    rf.add_argument(
+        "--prune", action="store_true", help="retirar capturas antiguas, conservar las dos últimas"
+    )
+    _sub(sub, "disable-refresh", "revocar recaptura por MCP")
+    info = _sub(sub, "preview-info", "revisar el informe y plan completos")
+    info.add_argument("--id", required=True)
+    approve = _sub(sub, "approve-preview", "aprobar la huella del informe revisado")
+    approve.add_argument("--id", required=True)
+    approve.add_argument("--review-token", required=True)
+    _sub(sub, "recover-publication", "reconciliar una publicación interrumpida")
 
     pa = _sub(sub, "patch", "crear un parche nuevo a partir de un plan JSON")
     pa.add_argument("plan", type=Path, help="archivo JSON (ver docs/PARCHES.md)")
@@ -304,12 +322,38 @@ def _execute(args: argparse.Namespace) -> int:
         print(json.dumps(safety.sanitize(report), indent=2, ensure_ascii=False))
         return 0 if report.get("ok") else 1
 
+    if args.cmd in (
+        "enable-refresh",
+        "disable-refresh",
+        "preview-info",
+        "approve-preview",
+        "recover-publication",
+    ):
+        from . import publication, review
+
+        if args.cmd == "preview-info":
+            result = review.inspect(cfg, args.id)
+        elif args.cmd == "approve-preview":
+            result = review.approve(cfg, args.id, args.review_token)
+        elif args.cmd == "recover-publication":
+            publication.recover(cfg)
+            result = {"ok": True}
+        else:
+            result = publication.allow_refresh(
+                cfg, args.cmd == "enable-refresh", prune=getattr(args, "prune", False)
+            )
+        print(json.dumps(safety.sanitize(result), indent=2, ensure_ascii=False))
+        return 0
+
     if args.cmd in ("enable-ai", "disable-ai"):
         from . import authoring
 
         if args.cmd == "enable-ai":
             permission = authoring.enable(
-                cfg, args.output.absolute(), allow_replace=args.allow_replace
+                cfg,
+                args.output.absolute(),
+                allow_replace=args.allow_replace,
+                approval=args.require_approval,
             )
         else:
             permission = authoring.disable(cfg)

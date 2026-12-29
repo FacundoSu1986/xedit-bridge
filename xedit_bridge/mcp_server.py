@@ -18,14 +18,15 @@ from pathlib import Path
 from typing import Any, overload
 from uuid import uuid4
 
-from . import __version__, authoring, safety
+from . import __version__, authoring, publication, review, safety
 from . import config as cfgmod
 from . import ops as ops_mod
 from .native import AUTHORITY
 from .ops import Ops
 from .runner import RunResult
 
-PROTOCOL = "2024-11-05"
+PROTOCOL = "2025-11-25"
+SUPPORTED = ("2024-11-05", "2025-03-26", "2025-06-18", PROTOCOL)
 
 #: Guía que el cliente entrega a la IA junto con la lista de herramientas.
 INSTRUCTIONS = """\
@@ -39,8 +40,10 @@ How to work:
 2. Find records: xedit_query (by type, name or EditorID), xedit_plugin_contents, xedit_conflicts.
 3. Read before changing: xedit_record lists every element with the exact path to use;
    xedit_element shows the accepted options and flags; xedit_references shows what uses a record.
-4. Change: only if xedit_status says ai_writing.enabled. Call xedit_patch_preview, read
-   'records' and 'warnings', then xedit_patch_create with the same arguments.
+4. Preview changes with xedit_patch_preview. Inspect all changes and warnings. If truncated,
+   call xedit_patch_details from the first page to the last. Only when publishable and reviewed,
+   send the returned fingerprints and a unique idempotency_key to xedit_patch_commit.
+   Never invent IDs or tokens. Never treat an incomplete or failed operation as approval.
 5. The person activates the new plugin in Mod Organizer 2; then xedit_refresh updates the copy.
 
 Identify records as 'Plugin.esp:000804' (plugin that defines it + 6-digit local FormID).
@@ -55,7 +58,7 @@ _READ = {
     "openWorldHint": False,
 }
 _LOCAL = {**_READ, "readOnlyHint": False}
-_WRITE = {**_LOCAL, "idempotentHint": False}
+_WRITE = {**_LOCAL, "destructiveHint": True, "idempotentHint": False}
 
 _S: dict[str, Any] = {"type": "string"}
 _TIMEOUT = {
@@ -355,49 +358,73 @@ _EXAMPLE = (
     '"edits":[{"path":"DATA - Game Data\\\\Damage","value":12}]}]}'
 )
 
-#: Solo se publican cuando la persona ejecutó ``bridge.py enable-ai``.
-WRITE_TOOLS: list[dict[str, Any]] = [
+_PREVIEW = {"type": "string", "pattern": "^[a-f0-9]{16}$"}
+_DIGEST = {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+_COMMIT = {
+    "preview_id": _PREVIEW,
+    "snapshot_id": _PREVIEW,
+    "artifact_sha256": _DIGEST,
+    "expected_target_sha256": {**_DIGEST, "type": ["string", "null"]},
+    "review_token": _DIGEST,
+    "idempotency_key": {
+        "type": "string",
+        "pattern": "^[a-zA-Z0-9_:-]{1,80}$",
+        "description": "unique key for this request. Retry unchanged.",
+    },
+}
+TOOLS += [
     _tool(
         "xedit_patch_preview",
-        "Build and fully verify a new patch plugin without saving it. Returns every changed field "
-        "(before/after), masters, warnings and errors. Existing plugins are never modified."
-        + _EXAMPLE,
-        _PLAN,
+        "Build and verify privately. No plugin is published. Read the whole diff and warnings "
+        "before confirming. The optional replace flag requires a separate permission. " + _EXAMPLE,
+        {**_PLAN, "snapshot_id": _SNAPSHOT, "replace": {"type": "boolean", "default": False}},
         ("name", "records"),
-        _LOCAL,
+        {**_LOCAL, "idempotentHint": False},
     ),
     _tool(
-        "xedit_patch_create",
-        "Build, verify and save a new patch plugin in the folder the person chose. Same arguments "
-        "as xedit_patch_preview; preview first. replace=true rebuilds a patch created here (send "
-        "the complete plan again, with the new records at the end). Afterwards tell the person "
-        "'next_steps': the plugin has to be activated in Mod Organizer 2.",
-        {
-            **_PLAN,
-            "replace": {
-                "type": "boolean",
-                "default": False,
-                "description": "rebuild a patch created earlier by this tool",
-            },
-        },
-        ("name", "records"),
-        _WRITE,
-    ),
-    _tool(
-        "xedit_refresh",
-        "Capture the load order again from the same origin the person chose, so that queries see "
-        "newly installed or activated plugins. Older copies are removed, except the last two.",
-        {},
-        (),
-        _LOCAL,
+        "xedit_patch_details",
+        "Read a full preview after truncation. Start without cursor. Concatenate all chunk values "
+        "as JSON and inspect the result. The final page returns the review_token.",
+        {"preview_id": _PREVIEW, "cursor": _S},
+        ("preview_id",),
         timeout=False,
     ),
 ]
+WRITE_TOOLS = [
+    _tool(
+        name,
+        description,
+        _COMMIT,
+        tuple(_COMMIT),
+        {**_WRITE, "idempotentHint": True},
+        timeout=False,
+    )
+    for name, description in (
+        (
+            "xedit_patch_commit",
+            "Publish exactly the verified bytes after a complete review. Send the preview fields unchanged. "
+            "expected_target_sha256 must be null for a new file. A replacement requires --allow-replace. "
+            "Use the same request on retry. Tell the person how to activate the patch in MO2.",
+        ),
+        (
+            "xedit_patch_create",
+            "Compatibility alias of xedit_patch_commit. Requires the same complete proof. A plan alone cannot publish.",
+        ),
+    )
+]
+REFRESH_TOOL = _tool(
+    "xedit_refresh",
+    "Repeat the last capture from the same origin. With explicit prune permission "
+    "old copies beyond the two latest are removed.",
+    {},
+    (),
+    _WRITE,
+    timeout=False,
+)
 
-_SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS + WRITE_TOOLS}
+_SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in [*TOOLS, *WRITE_TOOLS, REFRESH_TOOL]}
 _NEEDS_PERMISSION = frozenset(tool["name"] for tool in WRITE_TOOLS)
-#: Responden en el momento: no abren el motor.
-_IMMEDIATE = frozenset({"xedit_status", "xedit_job"})
+_IMMEDIATE = frozenset({"xedit_status", "xedit_job", "xedit_patch_details"})
 
 
 def _json(payload: dict[str, Any]) -> str:
@@ -405,16 +432,22 @@ def _json(payload: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
-def _error_result(message: str) -> dict[str, Any]:
+def _envelope(payload: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "content": [{"type": "text", "text": _json(payload)}],
+        "structuredContent": payload,
+        "isError": not payload["ok"],
+    }
+
+
+def _error_result(message: str, code: str = "INVALID_ARGUMENT") -> dict[str, Any]:
     payload = {
         "ok": False,
+        "error_code": code,
         "notice": safety.UNTRUSTED_NOTICE,
         "errors": [safety.clean_text(message, 2000)],
     }
-    return {
-        "content": [{"type": "text", "text": _json(payload)}],
-        "isError": True,
-    }
+    return _envelope(payload)
 
 
 def _native_verdict(data: dict[str, Any]) -> dict[str, Any]:
@@ -460,7 +493,13 @@ def _text_result(
             tail = "\n".join(result.log.strip().splitlines()[-15:])
             payload["log_tail"] = sanitizer.sanitize(tail)
         if sanitizer.truncated:
-            payload["mcp_response_truncated"] = True
+            payload.update(ok=False, mcp_response_truncated=True, error_code="RESPONSE_TRUNCATED")
+            if result.data.get("preview_id") and result.data.get("preview"):
+                data.pop("review_token", None)
+                data.update(ok=False, review_complete=False, preview_id=result.data["preview_id"])
+                payload.setdefault("errors", []).append(
+                    "Incomplete preview. Read every page with xedit_patch_details."
+                )
             if result.data.get("authority") == AUTHORITY:
                 # Un cliente anterior todavía debe rechazar una entrega incompleta.
                 payload["ok"] = False
@@ -479,10 +518,9 @@ def _text_result(
         payload["data"] = result.data
         if result.errors:
             payload["errors"] = result.errors
-    return {
-        "content": [{"type": "text", "text": _json(payload)}],
-        "isError": not payload["ok"],
-    }
+    if not payload["ok"]:
+        payload.setdefault("error_code", "OPERATION_FAILED")
+    return _envelope(payload)
 
 
 @overload
@@ -603,7 +641,7 @@ class Job:
         }
         if self.stage:
             payload["stage"] = self.stage
-        return {"content": [{"type": "text", "text": _json(payload)}], "isError": False}
+        return _envelope(payload)
 
 
 #: Muchos clientes cortan una llamada a los 60 segundos. Se responde antes y se sigue trabajando.
@@ -623,7 +661,10 @@ class Server:
         return authoring.settings(self.cfg) is not None
 
     def tools(self):
-        return [self._bounded(t) for t in TOOLS + (WRITE_TOOLS if self._writing() else [])]
+        available = TOOLS + (WRITE_TOOLS if self._writing() else [])
+        if publication.refresh_grant(self.cfg):
+            available = [*available, REFRESH_TOOL]
+        return [self._bounded(t) for t in available]
 
     def _bounded(self, tool: dict[str, Any]) -> dict[str, Any]:
         """Publicar el límite de la instalación sin modificar el esquema compartido."""
@@ -690,8 +731,17 @@ class Server:
         if name not in _SCHEMAS:
             raise ValueError(f"unknown tool: {name}")
         try:
+            if name in _NEEDS_PERMISSION and not self._writing():
+                return _error_result(
+                    "creating patches is not enabled. Use bridge.py enable-ai locally.",
+                    "PERMISSION_DENIED",
+                )
             return self._dispatch(name, _check_args(name, args), progress)
-        except (ValueError, TypeError, KeyError, OSError, RuntimeError) as exc:
+        except review.Problem as exc:
+            return _error_result(str(exc), exc.code)
+        except (OSError, RuntimeError) as exc:
+            return _error_result(str(exc), "INTEGRITY_OR_IO")
+        except (ValueError, TypeError, KeyError) as exc:
             return _error_result(f"invalid arguments: {exc}")
 
     def _dispatch(
@@ -709,25 +759,33 @@ class Server:
             return reply(RunResult(ok=True, data=cfg.status()))
         if name == "xedit_job":
             return self._job(text("job_id"))
-        if name in _NEEDS_PERMISSION and not self._writing():
-            raise ValueError(
-                "creating patches is not enabled. The person has to run on this computer: "
-                "bridge.py enable-ai --output <folder for the patches>"
-            )
         if name == "xedit_refresh":
-            return reply(ops.refresh_snapshot())
-
+            grant = publication.refresh_grant(cfg)
+            if grant is None:
+                return _error_result(
+                    "refresh is not enabled. Use bridge.py enable-refresh locally.",
+                    "PERMISSION_DENIED",
+                )
+            return reply(ops.refresh_snapshot(keep=2 if grant["prune"] else None, grant=grant))
+        if name == "xedit_patch_details":
+            return reply(
+                RunResult(True, data=review.details(cfg, text("preview_id") or "", text("cursor"))),
+                review.CHUNK,
+            )
+        if name in _NEEDS_PERMISSION:
+            return reply(RunResult(True, data=review.confirm(cfg, args, progress)))
         timeout = _int_arg(args, "timeout", None)
         if timeout is not None:
             cfg.bound_timeout(timeout)
-        if name in ("xedit_patch_preview", "xedit_patch_create"):
-            plan = {k: v for k, v in args.items() if k not in ("replace", "timeout")}
+        if name == "xedit_patch_preview":
+            plan = {k: v for k, v in args.items() if k in _PLAN}
             plan["records"] = _list_arg(args, "records")
             return reply(
                 ops.patch(
                     plan,
-                    preview=name == "xedit_patch_preview",
+                    preview=True,
                     replace=_bool_arg(args, "replace"),
+                    snapshot_id=text("snapshot_id"),
                     timeout=timeout,
                     progress=progress,
                 )
@@ -945,7 +1003,9 @@ def _serve(server: Server) -> int:
         try:
             if method == "initialize":
                 result: Any = {
-                    "protocolVersion": PROTOCOL,
+                    "protocolVersion": params.get("protocolVersion")
+                    if params.get("protocolVersion") in SUPPORTED
+                    else PROTOCOL,
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {"name": "xedit-bridge", "version": __version__},
                     "instructions": INSTRUCTIONS,

@@ -39,7 +39,6 @@ MAX_RECORDS = 200
 MAX_EDITS = 2000
 MAX_NODES = 20_000
 MAX_VALUE = 8192
-MAX_REPORTED = 60
 
 ACTIONS = ("set", "flags", "add", "remove", "copy")
 OPS = ("override", "copy", "new")
@@ -757,12 +756,14 @@ class _Build:
         self.enter("native_check")
         self._native(results)
 
+        self.report["artifact_sha256"] = self.staging.entries[name]["sha256"]
+        if publication.digest(written) != self.report["artifact_sha256"]:
+            self.stop("verified bytes changed during validation")
         self.report["ok"] = True
         self._notes(results, base, rebuilt, prof)
         if output is None:
             self.report["next_steps"] = [
-                "Es una vista previa: no se guardó ningún plugin. Revisá 'records' y, si está "
-                "bien, creá el parche con el mismo plan."
+                "Vista previa sin publicar. Revisá todos los cambios, dependencias y avisos."
             ]
             return
         self.enter("publish")
@@ -807,10 +808,8 @@ class _Build:
             edited = diff
             if "source_tree" in result:
                 edited = changes(result["source_tree"], result["after"])
-                item["source_changes"] = edited[:MAX_REPORTED]
-            item["changes"] = diff[:MAX_REPORTED]
-            if len(diff) > MAX_REPORTED:
-                item["more_changes"] = len(diff) - MAX_REPORTED
+                item["source_changes"] = edited
+            item["changes"] = diff
             if record["op"] == "override":
                 if not diff:
                     self.warnings.append(f"{record['key']}: el registro queda igual que antes")
