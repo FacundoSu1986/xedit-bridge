@@ -419,6 +419,8 @@ begin
       v := GetEditValue(e);
     except
       v := '';
+      it.B['read_error'] := True;
+      XB_Fail('could not read value at ' + rel);
     end;
     it.S['v'] := v;
     if Pos('[', v) > 0 then

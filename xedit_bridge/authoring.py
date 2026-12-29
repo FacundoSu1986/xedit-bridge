@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from . import admission, authoring_pas, fsx, labgate, native, ops, publication
+from . import admission, authoring_pas, fsx, labgate, native, ops, publication, safety
 from .config import Config, Profile
 from .patch import Staging, _finish, _normalize_value, _stage, lost_text
 from .runner import Bridge, RunResult
@@ -40,7 +40,7 @@ MAX_EDITS = 2000
 MAX_NODES = 20_000
 MAX_VALUE = 8192
 
-ACTIONS = ("set", "flags", "add", "remove", "copy")
+ACTIONS = ("set", "flags", "add", "remove", "move", "copy")
 OPS = ("override", "copy", "new")
 #: Registros que necesitan una celda, un mundo o un diálogo contenedor: el motor no los
 #: puede crear sueltos. Sí se pueden copiar o modificar a partir de uno existente.
@@ -79,7 +79,7 @@ def _known(item: Any, where: str, allowed: tuple[str, ...]) -> dict:
 def _string(value: Any, where: str, limit: int) -> str:
     _need(isinstance(value, str), where, "must be a string")
     _need(
-        not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]", value),
+        safety.clean_text(value) == value,
         where,
         "has control characters or an invalid surrogate",
     )
@@ -173,11 +173,16 @@ def _edit(raw: Any, where: str, keys: set[str], own: dict | None) -> dict[str, A
         "text",
         "unique",
         "all_matches",
+        "index",
+        "to_index",
     )
     item = _known(raw, where, allowed)
     action = item.get("action", "set")
     _need(action in ACTIONS, where, f"action must be one of {', '.join(ACTIONS)}")
     segs = _segments(item.get("path"), where)
+    if action == "remove" and len(segs) > 1 and re.fullmatch(r"\[[0-9]+\]", segs[-1]):
+        _need("index" not in item, where, "give the index only once")
+        item = {**item, "index": int(segs.pop()[1:-1])}
     if segs[0].strip().casefold() == "record header":
         _need(action == "flags", where, "only flags can be changed in the record header")
     out: dict[str, Any] = {"action": action, "path": "\\".join(segs), "segs": segs}
@@ -242,6 +247,18 @@ def _edit(raw: Any, where: str, keys: set[str], own: dict | None) -> dict[str, A
         else:
             out.update(_value(item, where, keys))
         used |= {"value", "ref", "fields"}
+    elif action == "move" or (action == "remove" and "index" in item):
+        for column in ("index", "to_index") if action == "move" else ("index",):
+            index = item.get(column)
+            _need(
+                type(index) is int and 0 <= index < MAX_NODES,
+                where,
+                f"{column} must be a zero-based index below {MAX_NODES}",
+            )
+            out[column] = index
+            used.add(column)
+        if action == "move":
+            _need(out["index"] != out["to_index"], where, "move requires different positions")
     elif action == "remove":
         if "value" in item or "ref" in item:
             found = _value(item, where, keys)
@@ -378,6 +395,8 @@ def _content(nodes: list[dict]) -> list[tuple[str, str]]:
     """(ruta, valor) de un registro, sin los datos que el motor recalcula al guardar."""
     out = []
     for node in nodes:
+        if node.get("read_error"):
+            raise PlanError("Unreadable value at " + str(node.get("p", "")))
         path = str(node.get("p", ""))
         if not path or (
             path.lower().startswith("record header\\")
@@ -477,7 +496,9 @@ def _planned(path: str, record: dict) -> bool:
         return True
     for edit in record["edits"]:
         wanted = [s.strip().casefold() for s in edit["segs"]]
-        if all(equivalent(a, b) for a, b in zip(actual, wanted, strict=False)):
+        if len(actual) >= len(wanted) and all(
+            equivalent(a, b) for a, b in zip(actual[: len(wanted)], wanted, strict=True)
+        ):
             return True
         if edit["action"] in {"add", "remove", "copy"}:
             for field, counter in _COUNTERS.items():
@@ -535,13 +556,20 @@ def _check_edits(record: dict, result: dict) -> list[str]:
             continue
         if "expected" in edit and got.get("before") != edit["expected"]:
             errors.append(f"{where}: precondition was not verified")
-        if edit["action"] in ("set", "copy", "flags", "remove"):
+        if "index" in edit:
+            if (
+                got.get("index") != edit["index"]
+                or (edit["action"] == "remove" and got.get("removed") != 1)
+                or (edit["action"] == "move" and got.get("to_index") != edit["to_index"])
+            ):
+                errors.append(f"{where}: unverified list operation")
+        if edit["action"] in ("set", "copy", "flags", "remove", "move"):
             path = tuple(part.strip().casefold() for part in got.get("resolved", "").split("\\"))
             if not path[0] or any(previous[: len(path)] == path for previous in resolved):
                 errors.append(
                     f"{where}: unresolved or duplicate assignment which replaces a previous edit"
                 )
-            elif edit["action"] != "remove":
+            elif edit["action"] not in ("remove", "move"):
                 resolved.add(path)
         if edit["action"] in ("set", "add", "flags") and "fields" not in edit:
             compare(edit, got, where)

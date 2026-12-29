@@ -428,6 +428,76 @@ begin
     end;
 end;
 
+{ Indices de base cero en el estado que dejan las ediciones anteriores. }
+procedure XA_ByIndex(rec: IInterface; ed, rep: TJsonObject);
+var
+  arr, entry: IInterface;
+  pos, dest, n: Integer;
+begin
+  arr := XA_Resolve(rec, ed.A['segs'], False);
+  if not Assigned(arr) then Exit;
+  if not XB_IsList(arr) then begin
+    XA_Fail('an indexed edit requires a list');
+    Exit;
+  end;
+  pos := ed.I['index'];
+  n := ElementCount(arr);
+  if (pos < 0) or (pos >= n) then begin
+    XA_Fail('entry index out of range');
+    Exit;
+  end;
+  entry := ElementByIndex(arr, pos);
+  rep.S['resolved'] := Path(arr);
+  rep.I['index'] := pos;
+  rep.S['before'] := GetEditValue(entry);
+  if ed.Contains('expected') then
+    if ed.S['expected'] <> rep.S['before'] then begin
+      XA_Fail('the current entry differs from the reviewed text');
+      Exit;
+    end;
+  if ed.S['action'] = 'remove' then begin
+    RemoveElement(arr, entry);
+    if ElementCount(arr) <> n - 1 then begin
+      XA_Fail('the engine did not remove exactly one entry');
+      Exit;
+    end;
+    rep.I['removed'] := 1;
+    if n = 1 then Remove(arr);
+    Exit;
+  end;
+  if IsSorted(arr) then begin
+    XA_Fail('the engine sorts this list');
+    Exit;
+  end;
+  dest := ed.I['to_index'];
+  if (dest < 0) or (dest >= n) then begin
+    XA_Fail('destination index out of range');
+    Exit;
+  end;
+  while pos <> dest do begin
+    if dest < pos then begin
+      if not CanMoveUp(entry) then begin
+        XA_Fail('entry cannot move up');
+        Exit;
+      end;
+      MoveUp(entry);
+      Dec(pos);
+    end else begin
+      if not CanMoveDown(entry) then begin
+        XA_Fail('entry cannot move down');
+        Exit;
+      end;
+      MoveDown(entry);
+      Inc(pos);
+    end;
+    if (ElementCount(arr) <> n) or (not Equals(entry, ElementByIndex(arr,pos))) then begin
+      XA_Fail('engine did not move the selected entry');
+      Exit;
+    end;
+  end;
+  rep.I['to_index'] := pos;
+end;
+
 procedure XA_RemoveEntry(rec: IInterface; ed, rep: TJsonObject);
 var
   el, t, c: IInterface;
@@ -454,7 +524,7 @@ begin
   for i := 0 to n - 1 do
     if XA_Points(ElementByIndex(el,i), GetLoadOrderFormID(t), 3) then Inc(gone);
   if (gone > 1) and (not ed.B['all_matches']) then begin
-    XA_Fail('several entries point to this record. Specify the entry path or all_matches=true');
+    XA_Fail('several entries point to this record. Specify index or all_matches=true');
     Exit;
   end;
   gone := 0;
@@ -589,6 +659,10 @@ begin
   a := ed.S['action'];
   rep.S['action'] := a;
   rep.S['path'] := ed.S['path'];
+  if ed.Contains('index') then begin
+    XA_ByIndex(rec, ed, rep);
+    Exit;
+  end;
   if ed.Contains('expected') then begin
     el := ElementByPath(rec, ed.S['path']);
     if not Assigned(el) then begin

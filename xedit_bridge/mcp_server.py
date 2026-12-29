@@ -303,7 +303,8 @@ _EDIT = {
             "flags: turn names on/off and keep the others. "
             "add: append to the list at path one entry ('value'/'ref' for simple lists such as "
             "keywords, 'fields' for structured ones such as leveled list entries). "
-            "remove: delete the element, or with 'ref' the list entry pointing to that record. "
+            "remove: delete the element or select an entry with ref or index. "
+            "move: move a list entry from index to to_index, if the engine permits manual ordering. "
             "copy: copy the element from another plugin's version ('from') or 'record'.",
         },
         "path": {"type": "string", "description": "exactly as listed by xedit_record"},
@@ -324,6 +325,18 @@ _EDIT = {
         "text": {
             **workflows.TEXT,
             "description": "Literal string for action set. No reference substitution.",
+        },
+        "index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": authoring.MAX_NODES - 1,
+            "description": "List position for move or remove. Zero based, after earlier edits.",
+        },
+        "to_index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": authoring.MAX_NODES - 1,
+            "description": "Final zero based position for move.",
         },
         "all_matches": {
             "type": "boolean",

@@ -1083,6 +1083,26 @@ class Motor:
             return {"r": self.ref(e)}
         raise ErrorMotor("can not be assigned")
 
+    def f_canmoveup(self, e):
+        self._editable(e)
+        return not e.padre.d.ordenada and e.padre.hijos.index(e) > 0
+
+    def f_canmovedown(self, e):
+        self._editable(e)
+        return not e.padre.d.ordenada and e.padre.hijos.index(e) < len(e.padre.hijos) - 1
+
+    def f_moveup(self, e):
+        if self.f_canmoveup(e):
+            hijos = e.padre.hijos
+            i = hijos.index(e)
+            hijos.insert(i - 1, hijos.pop(i))
+
+    def f_movedown(self, e):
+        if self.f_canmovedown(e):
+            hijos = e.padre.hijos
+            i = hijos.index(e)
+            hijos.insert(i + 1, hijos.pop(i))
+
     def f_remove(self, e):
         e.quitar()
 

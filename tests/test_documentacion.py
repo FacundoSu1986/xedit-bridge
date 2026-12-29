@@ -41,9 +41,7 @@ class Documentacion(unittest.TestCase):
         for plan in planes:
             authoring.compile_plan(plan)
         ejemplos = [json.loads(e) for e in re.findall(r'`(\{"(?:action|path)".*?\})` \|', texto)]
-        self.assertEqual(
-            {e.get("action", "set") for e in ejemplos}, {"set", "flags", "add", "remove", "copy"}
-        )
+        self.assertEqual({e.get("action", "set") for e in ejemplos}, set(authoring.ACTIONS))
         registro = {"record": "Skyrim.esm:012EB7", "edits": ejemplos}
         authoring.compile_plan({"name": "Prueba", "records": [registro]})
 

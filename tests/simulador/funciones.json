@@ -39,6 +39,12 @@
   "CanContainFormIDs": [
    1
   ],
+  "CanMoveDown": [
+   1
+  ],
+  "CanMoveUp": [
+   1
+  ],
   "Check": [
    1
   ],
@@ -178,6 +184,12 @@
    1
   ],
   "MasterOrSelf": [
+   1
+  ],
+  "MoveDown": [
+   1
+  ],
+  "MoveUp": [
    1
   ],
   "Name": [

@@ -95,6 +95,8 @@ py -3.11 -I -S -B bridge.py patch plan.json
 | `flags` | Activa o desactiva opciones y conserva las demás. | `{"action": "flags", "path": "DNAM - Data\\Flags", "on": ["Non-playable"]}` |
 | `add` | Agrega una entrada a una lista. | `{"action": "add", "path": "KWDA - Keywords", "ref": "WeapMaterialIron"}` |
 | `remove` | Quita un elemento, o la entrada que apunta a un registro. | `{"action": "remove", "path": "KWDA - Keywords", "ref": "VendorItemWeapon"}` |
+| `remove` por índice | Quita solo la segunda entrada de una lista. | `{"action": "remove", "path": "Leveled List Entries", "index": 1}` |
+| `move` | Mueve la tercera respuesta al primer lugar si xEdit admite el cambio de orden. | `{"action": "move", "path": "Responses", "index": 2, "to_index": 0}` |
 | `copy` | Trae un elemento desde otro plugin o registro. | `{"action": "copy", "path": "DATA - Game Data", "from": "USSEP.esp"}` |
 
 Las rutas son las que muestra `xedit_record`. `xedit_element` lista las opciones válidas de un campo. Un registro se nombra `Plugin.esp:000804`, por su EditorID o con `@key`.
