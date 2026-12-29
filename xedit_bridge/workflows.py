@@ -103,14 +103,15 @@ def _check(value: Any, schema: dict, where: str) -> None:
             raise ValueError(f"{where}: nonempty text required")
 
 
-def _recipe(row: dict) -> dict:
+def _recipe(row: dict, index: int) -> dict:
     totals: dict[str, int] = {}
     original: dict[str, str] = {}
     for pair in row["ingredients"]:
         ref = pair["item"]
         plugin, kind, value = ops.parse_ident(ref)
         if kind == "formid" and plugin:
-            key = f"{plugin.casefold()}:{int(value.removeprefix('$'), 16):06x}"
+            digits = value.lower().removeprefix("$").removeprefix("0x")
+            key = f"{plugin.casefold()}:{digits.zfill(6)}"
         else:
             key = ref.strip().casefold()
         original.setdefault(key, ref)
@@ -123,6 +124,7 @@ def _recipe(row: dict) -> dict:
             {
                 "action": "add",
                 "path": "Items",
+                "combine_counts": True,
                 "fields": {r"CNTO\Item": {"ref": original[item]}, r"CNTO\Count": quantity},
             }
             for item, quantity in totals.items()
@@ -132,7 +134,9 @@ def _recipe(row: dict) -> dict:
         "op": "new",
         "signature": "COBJ",
         "editor_id": row["editor_id"],
-        "key": row.get("key", row["editor_id"]),
+        "key": row.get(
+            "key", row["editor_id"] if len(row["editor_id"]) <= 64 else f"recipe_{index}"
+        ),
         "edits": fields,
     }
 
@@ -143,7 +147,7 @@ def plan(name: str, args: dict) -> dict:
     _check(rows, definition, column)
     out = {k: args[k] for k in ("name", "author", "description", "light") if k in args}
     if name == "xedit_recipe":
-        out["records"] = [_recipe(row) for row in rows]
+        out["records"] = [_recipe(row, i) for i, row in enumerate(rows, 1)]
     else:
         grouped: dict[str, dict] = {}
         for row in rows:

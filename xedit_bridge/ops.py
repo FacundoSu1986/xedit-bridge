@@ -12,7 +12,7 @@ from . import proposal as proposal_mod
 from .runner import Bridge, RunResult
 
 #: 8 hex digits = an absolute (load-order) FormID, e.g. 05000804
-HEX8_RE = re.compile(r"^(?:0x|\$)?[0-9a-fA-F]{8}$")
+HEX8_RE = re.compile(r"^(?:0[xX]|\$)?[0-9a-fA-F]{8}$")
 #: a local FormID typed without its plugin, e.g. 012EB7
 LOCAL_RE = re.compile(r"^[0-9][0-9a-fA-F]{3,5}$")
 #: plugin:localid, e.g. Example.esp:000804

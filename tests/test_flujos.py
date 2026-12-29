@@ -127,6 +127,48 @@ class Flujos(unittest.TestCase):
         self.assertEqual(resultado.hijo("Items").hijos[0].ruta("CNTO\\Count").v, 4)
         self.assertEqual(resultado.hijo("CNAM").v, ("Skyrim.esm", 0x12EB7))
 
+    def test_receta_resuelve_editorid_e_id_local_antes_de_acumular(self):
+        self.conectar(mundo())
+        receta = {
+            "editor_id": "HacerEspadaExtendida" * 4,
+            "workbench": "WeapTypeSword",
+            "product": "IronSword",
+            "count": 1,
+            "ingredients": [
+                {"item": "Ligero.esp:801", "count": 2},
+                {"item": "LingoteRaro", "count": 4},
+                {"item": "0XFE000801", "count": 1},
+            ],
+        }
+        vista = self.pedir("recipe", name="Taller", recipes=[receta])
+        activo = self.publicar(vista)
+        registro = activo.por_nombre("Taller.esp").registros[0]
+        self.assertEqual(registro.hijo("COCT").v, 1)
+        self.assertEqual(registro.hijo("Items").hijos[0].ruta(r"CNTO\Count").v, 7)
+        self.assertEqual(
+            registro.hijo("Items").hijos[0].ruta(r"CNTO\Item").v, ("Ligero.esp", 0x801)
+        )
+
+    def test_rechaza_la_suma_de_ingredientes_fuera_del_rango_de_cnto(self):
+        self.conectar(mundo())
+
+        def ingrediente(item, count):
+            return {
+                "action": "add",
+                "path": "Items",
+                "combine_counts": True,
+                "fields": {r"CNTO\Item": {"ref": item}, r"CNTO\Count": count},
+            }
+
+        receta = {
+            "op": "new",
+            "signature": "COBJ",
+            "editor_id": "RecetaExcesiva",
+            "edits": [ingrediente("LingoteRaro", 2**31 - 1), ingrediente("Ligero.esp:801", 1)],
+        }
+        self.pedir("patch_preview", False, name="Taller", records=[receta])
+        self.assertFalse(self.destino.exists())
+
     def test_traducir_exige_texto_actual_y_no_convierte_la_arroba_en_referencia(self):
         self.conectar(mundo())
         fila = {

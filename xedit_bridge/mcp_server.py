@@ -338,6 +338,10 @@ _EDIT = {
             "maximum": authoring.MAX_NODES - 1,
             "description": "Final zero based position for move.",
         },
+        "combine_counts": {
+            "type": "boolean",
+            "description": "New COBJ only. Merge simple Items by resolved reference, adding their CNTO counts.",
+        },
         "all_matches": {
             "type": "boolean",
             "description": "Only remove by ref. Opt in to deleting multiple matching entries.",

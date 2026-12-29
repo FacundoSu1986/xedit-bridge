@@ -370,6 +370,46 @@ begin
   Result := True;
 end;
 
+{ Identificadores escritos de distinta forma pueden ser el mismo ingrediente. }
+procedure XA_CombineCounts(arr, entry: IInterface; rep: TJsonObject);
+var
+  other, wanted, linked, count: IInterface;
+  i, n, added, old: Integer;
+begin
+  wanted := LinksTo(ElementByPath(entry, 'CNTO\Item'));
+  if not Assigned(wanted) then begin
+    XA_Fail('recipe ingredient not found');
+    Exit;
+  end;
+  added := GetNativeValue(ElementByPath(entry, 'CNTO\Count'));
+  n := ElementCount(arr);
+  for i := 0 to n - 1 do begin
+    other := ElementByIndex(arr, i);
+    if not Equals(other,entry) then begin
+      linked := LinksTo(ElementByPath(other, 'CNTO\Item'));
+      if Assigned(linked) then
+        if GetLoadOrderFormID(linked) = GetLoadOrderFormID(wanted) then begin
+          if ElementExists(other, 'COED') then begin
+            XA_Fail('cannot combine a recipe ingredient with extra ownership data');
+            Exit;
+          end;
+          count := ElementByPath(other, 'CNTO\Count');
+          old := GetNativeValue(count);
+          if (old <= 0) or (added <= 0) or (old > HighInteger - added) then begin
+            XA_Fail('ingredient quantity outside positive int32 range');
+            Exit;
+          end;
+          RemoveElement(arr, entry);
+          SetEditValue(count,IntToStr(old + added));
+          if (ElementCount(arr) <> n - 1) or (GetNativeValue(count) <> old + added) then
+            XA_Fail('engine did not preserve the combined quantity');
+          rep.S['note'] := 'combined ingredient count ' + IntToStr(old + added);
+          Exit;
+        end;
+    end;
+  end;
+end;
+
 procedure XA_AddEntry(rec: IInterface; ed, rep: TJsonObject);
 var
   arr, en, t, el: IInterface;
@@ -415,6 +455,10 @@ begin
     end;
   end else
     XA_Set(en, ed, rep);
+  if existed and ed.B['combine_counts'] then begin
+    if XB_R.B['ok'] then XA_CombineCounts(arr, en, rep);
+    Exit;
+  end;
   if existed and ed.B['unique'] then
     for i := 0 to ElementCount(arr) - 1 do begin
       el := ElementByIndex(arr, i);

@@ -173,6 +173,7 @@ def _edit(raw: Any, where: str, keys: set[str], own: dict | None) -> dict[str, A
         "text",
         "unique",
         "all_matches",
+        "combine_counts",
         "index",
         "to_index",
     )
@@ -246,6 +247,26 @@ def _edit(raw: Any, where: str, keys: set[str], own: dict | None) -> dict[str, A
             ]
         else:
             out.update(_value(item, where, keys))
+        if "combine_counts" in item:
+            _need(type(item["combine_counts"]) is bool, where, "combine_counts must be boolean")
+            used.add("combine_counts")
+            if item["combine_counts"]:
+                fields = item.get("fields", {})
+                count = fields.get(r"CNTO\Count")
+                _need(
+                    segs == ["Items"]
+                    and not unique
+                    and set(fields) == {r"CNTO\Item", r"CNTO\Count"}
+                    and type(count) is int
+                    and 0 < count <= 2147483647
+                    and any(
+                        f["path"] == r"CNTO\Item" and "ref" in f and "null" not in f["ref"]
+                        for f in out["fields"]
+                    ),
+                    where,
+                    "combine_counts needs a positive CNTO count and a single item reference",
+                )
+                out["combine_counts"] = True
         used |= {"value", "ref", "fields"}
     elif action == "move" or (action == "remove" and "index" in item):
         for column in ("index", "to_index") if action == "move" else ("index",):
@@ -368,6 +389,12 @@ def compile_plan(plan: Any) -> dict[str, Any]:
         out["edits"] = [_edit(e, f"{where}.edits[{j}]", known, own) for j, e in enumerate(edits)]
         assigned = set()
         for edit in out["edits"]:
+            if edit.get("combine_counts"):
+                _need(
+                    op == "new" and out["sig"] == "COBJ",
+                    where,
+                    "combine_counts only applies to new recipes",
+                )
             if edit["action"] == "set":
                 path = tuple(seg.strip().casefold() for seg in edit["segs"])
                 _need(path not in assigned, where, "duplicate set for " + edit["path"])

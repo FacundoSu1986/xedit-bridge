@@ -28,6 +28,12 @@ class Plan(unittest.TestCase):
         ]["edits"]
         self.assertEqual(len(ediciones), 4)
         self.assertEqual(ediciones[-1]["fields"][r"CNTO\Count"], 7)
+        # Ocho cifras pertenecen al orden de carga. No sumar antes de resolver.
+        receta["ingredients"][0]["item"] = "Ligero.esp:00000801"
+        distintos = workflows.plan("xedit_recipe", {"name": "Mi", "recipes": [receta]})["records"][
+            0
+        ]["edits"]
+        self.assertEqual(len(distintos), 5)
 
     def test_plan_bloquea_nombres_reservados_y_metadatos_con_nuls(self):
         for item in [
