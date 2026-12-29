@@ -92,6 +92,20 @@ def parse_ident(ident: str, plugin: str | None = None) -> tuple[str | None, str,
     return plugin, "edid", ident
 
 
+def stable_key(value: str) -> str:
+    """Identidad independiente de la posición del plugin en el orden de carga."""
+    owner, kind, local = parse_ident(value)
+    digits = local.lower().removeprefix("$").removeprefix("0x")
+    if (
+        not owner
+        or not owner.lower().endswith((".esp", ".esm", ".esl"))
+        or kind != "formid"
+        or len(digits) > 6
+    ):
+        raise ValueError("Expected a stable Plugin.esp:localID")
+    return f"{owner}:{digits.upper().zfill(6)}"
+
+
 def _in_order(prof, requested: str | None) -> str | None:
     """Nombre del plugin tal como está en la copia, o error si no forma parte de ella."""
     if requested is None:

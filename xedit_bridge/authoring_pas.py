@@ -757,6 +757,18 @@ begin
       Exit;
     end;
   end;
+  if ed.Contains('expected_ref') then begin
+    el := ElementByPath(rec, ed.S['path']);
+    if not Assigned(el) then begin
+      XA_Fail('expected an existing reference');
+      Exit;
+    end;
+    if not XB_KeyEquals(LinksTo(el),ed.S['expected_ref']) then begin
+      XA_Fail('the current link differs from the reviewed record key');
+      Exit;
+    end;
+    rep.S['before_ref'] := ed.S['expected_ref'];
+  end;
   if (a = 'set') or (a = 'flags') then begin
     rep.S['before'] := GetElementEditValues(rec, ed.S['path']);
     el := XA_Resolve(rec, ed.A['segs'], True);

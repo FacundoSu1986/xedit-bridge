@@ -41,6 +41,58 @@ class Flujos(unittest.TestCase):
         (datos / self.destino.name).write_bytes(self.destino.read_bytes())
         return Modelo.desde(datos, [*self.prof.plugins, self.destino.name])
 
+    def test_seguir_y_redirigir_solo_el_enlace_revisado_con_claves_estables(self):
+        self.conectar(mundo())
+        quien = self.pedir("references", ident="IronSword")["references"][0]
+        registro = self.pedir("record", ident=quien["record_key"], plugin=quien["winner_file"])[
+            "record"
+        ][0]
+        enlaces = [
+            n
+            for n in registro["tree"]
+            if n.get("links_to", {}).get("record_key") == "Skyrim.esm:012EB7"
+        ]
+        self.assertEqual(len(enlaces), 1)
+        fila = {
+            "record": registro["record_key"],
+            "path": enlaces[0]["p"],
+            "expected_ref": enlaces[0]["links_to"]["record_key"],
+            "ref": "Ultimo.esp:800",
+        }
+        self.pedir(
+            "redirect", False, name="Taller", changes=[{**fila, "expected_ref": "Ligero.esp:801"}]
+        )
+        self.pedir("redirect", False, name="Taller", changes=[{**fila, "path": "FULL"}])
+        self.pedir("redirect", False, name="Taller", changes=[{**fila, "ref": "Skyrim.esm:01E711"}])
+        vista = self.pedir("redirect", name="Taller", changes=[fila])
+        self.assertEqual(len(vista["records"][0]["changes"]), 1)
+        proyecto = self.publicar(vista)
+        cofre = proyecto.por_nombre("Taller.esp").registros[0]
+        self.assertEqual(cofre.ruta(fila["path"]).v, ("Ultimo.esp", 0x800))
+
+    def test_redirigir_no_acepta_formid_de_sesion_nombres_o_cambios_vacios(self):
+        self.conectar(mundo())
+        fila = {
+            "record": "Skyrim.esm:009100",
+            "path": r"Items\[0]\CNTO\Item",
+            "expected_ref": "Skyrim.esm:012EB7",
+            "ref": "Ultimo.esp:800",
+        }
+        for prev in (
+            "Daga",
+            "Skyrim.esm:00012EB7",
+            "NULL",
+            "@espada",
+            "",
+            None,
+            "Ultimo.esp:000800",
+        ):
+            with self.subTest(prev=prev):
+                self.pedir(
+                    "redirect", False, name="Taller", changes=[{**fila, "expected_ref": prev}]
+                )
+        self.assertFalse(self.sim.sesiones)
+
     def test_fusion_por_campo_y_verificacion_despues_de_activar(self):
         m = mundo()
         base = m.por_nombre("Armas.esp").registros[0]

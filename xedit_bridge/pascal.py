@@ -428,12 +428,36 @@ begin
       Result := s;
 end;
 
+{ El propietario del FormID puede no coincidir con el primer archivo que
+  define el registro (inyecciones). Nunca guardar la posicion FE del perfil. }
+procedure XB_Identity(r: IInterface; obj: TJsonObject);
+var
+  root, owner: IInterface;
+  hx, local: string;
+  slot: Integer;
+begin
+  root := MasterOrSelf(r);
+  owner := GetFile(root);
+  slot := XB_Hex(Copy(IntToHex(FormID(root), 8), 1, 2));
+  if slot < MasterCount(owner) then
+    owner := MasterByIndex(owner, slot);
+  hx := IntToHex(GetLoadOrderFormID(r), 8);
+  if Copy(hx, 1, 2) = 'FE' then
+    local := '000' + Copy(hx, 6, 3)
+  else
+    local := Copy(hx, 3, 6);
+  obj.S['origin_file'] := GetFileName(owner);
+  obj.S['local_id'] := local;
+  obj.S['record_key'] := GetFileName(owner) + ':' + local;
+  obj.S['winner_file'] := GetFileName(GetFile(WinningOverride(root)));
+end;
+
 { 'p' is the path relative to the record: it can be used as is in 'fields' or edits. }
-procedure XB_DumpPage(e: IInterface; const rel: string; arr: TJsonArray; var skip, count: Integer; maxn: Integer);
+procedure XB_DumpPage(e: IInterface; const rel: string; arr: TJsonArray; var skip, count: Integer; maxn: Integer; showLinks: Boolean);
 var
   i: Integer;
   it: TJsonObject;
-  c: IInterface;
+  c, target: IInterface;
   v, seg: string;
   isList: Boolean;
 begin
@@ -460,8 +484,19 @@ begin
       XB_Fail('could not read value at ' + rel);
     end;
     it.S['v'] := v;
-    if Pos('[', v) > 0 then
-      if Assigned(LinksTo(e)) then it.B['reference'] := True;
+    if (Pos('[', v) > 0) or (showLinks and (ElementCount(e) = 0)) then begin
+      target := LinksTo(e);
+      if Assigned(target) then begin
+        if ElementType(target) = etMainRecord then begin
+          it.B['reference'] := True;
+          if showLinks then begin
+            XB_Identity(target, it.O['links_to']);
+            it.O['links_to'].S['sig'] := Signature(target);
+          end;
+        end else if showLinks then
+          it.S['linked_path'] := FullPath(target);
+      end;
+    end;
     Inc(count);
     if isList then it.B['sorted'] := IsSorted(e);
   end;
@@ -471,7 +506,7 @@ begin
       seg := XB_Seg(e, c, i, isList);
       if rel <> '' then
         seg := rel + '\' + seg;
-      XB_DumpPage(c, seg, arr, skip, count, maxn);
+      XB_DumpPage(c, seg, arr, skip, count, maxn, showLinks);
       if count >= maxn then
         if XB_R.B['tree_truncated'] then Exit;
     end;
@@ -483,7 +518,7 @@ var
   skip: Integer;
 begin
   skip := 0;
-  XB_DumpPage(e, rel, arr, skip, count, maxn);
+  XB_DumpPage(e, rel, arr, skip, count, maxn, False);
 end;
 
 procedure XB_DumpAll(e: IInterface; arr: TJsonArray; maxn: Integer);
@@ -492,30 +527,6 @@ var
 begin
   n := 0;
   XB_Dump(e, '', arr, n, maxn);
-end;
-
-{ El propietario del FormID puede no coincidir con el primer archivo que
-  define el registro (inyecciones). Nunca guardar la posicion FE del perfil. }
-procedure XB_Identity(r: IInterface; obj: TJsonObject);
-var
-  root, owner: IInterface;
-  hx, local: string;
-  slot: Integer;
-begin
-  root := MasterOrSelf(r);
-  owner := GetFile(root);
-  slot := XB_Hex(Copy(IntToHex(FormID(root), 8), 1, 2));
-  if slot < MasterCount(owner) then
-    owner := MasterByIndex(owner, slot);
-  hx := IntToHex(GetLoadOrderFormID(r), 8);
-  if Copy(hx, 1, 2) = 'FE' then
-    local := '000' + Copy(hx, 6, 3)
-  else
-    local := Copy(hx, 3, 6);
-  obj.S['origin_file'] := GetFileName(owner);
-  obj.S['local_id'] := local;
-  obj.S['record_key'] := GetFileName(owner) + ':' + local;
-  obj.S['winner_file'] := GetFileName(GetFile(WinningOverride(root)));
 end;
 
 { Conflict level of the whole record, as xEdit colours it. }
@@ -1128,7 +1139,7 @@ def _record(find: str, requested: str, offset: str, nodes: str) -> str:
       it.S['winner_file'] := GetFileName(GetFile(WinningOverride(MasterOrSelf(r))));
       n := 0;
       j := {offset};
-      XB_DumpPage(r, '', it.A['tree'], j, n, {nodes});
+      XB_DumpPage(r, '', it.A['tree'], j, n, {nodes}, True);
       it.I['nodes'] := n;
       XB_R.I['count'] := n;
       XB_R.B['truncated'] := XB_R.B['tree_truncated'];
@@ -1196,7 +1207,7 @@ def _conflict(find: str, requested: str, fields: str, offset: str, nodes: str) -
       if j = 0 then
         XB_Dump(w, '', XB_R.A['winner_tree'], n, {nodes})
       else
-        XB_DumpPage(w, '', XB_R.A['winner_tree'], j, n, {nodes});
+        XB_DumpPage(w, '', XB_R.A['winner_tree'], j, n, {nodes}, False);
       XB_R.I['winner_nodes'] := n;
       XB_R.I['count'] := n;
       XB_R.B['truncated'] := XB_R.B['tree_truncated'];
@@ -1322,12 +1333,15 @@ def _element(find: str, path: str, offset: str, end: str) -> str:
         end;
         t := LinksTo(el);
         if Assigned(t) then begin
-          it := XB_R.O['links_to'];
-          it.S['formid'] := IntToHex(GetLoadOrderFormID(t), 8);
-          XB_Identity(t, it);
-          it.S['sig'] := Signature(t);
-          it.S['edid'] := XB_Edid(t);
-          it.S['file'] := GetFileName(GetFile(MasterOrSelf(t)));
+          if ElementType(t) = etMainRecord then begin
+            it := XB_R.O['links_to'];
+            it.S['formid'] := IntToHex(GetLoadOrderFormID(t), 8);
+            XB_Identity(t, it);
+            it.S['sig'] := Signature(t);
+            it.S['edid'] := XB_Edid(t);
+            it.S['file'] := GetFileName(GetFile(MasterOrSelf(t)));
+          end else
+            XB_R.S['linked_path'] := FullPath(t);
         end;
         XB_R.I['child_count'] := ElementCount(el);
         arr := XB_R.A['children'];

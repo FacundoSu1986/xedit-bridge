@@ -301,7 +301,26 @@ async def sesion(escritura):
         assert rec["record"][0]["file"] == "Skyrim.esm"
         element = await pedir("element", {**ident, "plugin": "Armas.esp", "path": DANO})
         assert element["value"] == "9"
-        assert (await pedir("references", ident))["references"][0]["edid"] == "Cofre"
+        cofre = (await pedir("references", ident))["references"][0]
+        assert cofre["edid"] == "Cofre"
+        campos = (await pedir("record", {"ident": cofre["record_key"]}))["record"][0]["tree"]
+        enlace = next(
+            n for n in campos if n.get("links_to", {}).get("record_key") == ident["ident"]
+        )
+        await pedir(
+            "redirect",
+            {
+                "name": "CambiarObjeto",
+                "changes": [
+                    {
+                        "record": cofre["record_key"],
+                        "path": enlace["p"],
+                        "expected_ref": ident["ident"],
+                        "ref": "Ultimo.esp:800",
+                    }
+                ],
+            },
+        )
         check = await pedir("check", {"plugin": "Armas.esp"})
         assert check["clean"] and check["check_complete"]
         assert (await pedir("conflict", {**ident, "fields": [DANO]}))["winner_file"] == "Armas.esp"

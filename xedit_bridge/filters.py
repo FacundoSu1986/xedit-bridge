@@ -60,11 +60,8 @@ def normalize(raw: object, prof: Profile) -> dict:
     from . import ops
 
     def key(value: str) -> str:
-        owner, kind, local = ops.parse_ident(value)
-        digits = local.lower().removeprefix("$").removeprefix("0x")
-        if not owner or kind != "formid" or len(digits) > 6:
-            raise ValueError("where needs a stable Plugin.esp:localID")
-        return f"{ops._in_order(prof, owner)}:{digits.upper().zfill(6)}"
+        owner, local = ops.stable_key(value).split(":")
+        return f"{ops._in_order(prof, owner)}:{local}"
 
     if raw is None:
         return {}
@@ -132,6 +129,7 @@ var
 begin
   Result := False;
   if not Assigned(r) then Exit;
+  if ElementType(r) <> etMainRecord then Exit;
   meta := TJsonObject.Create;
   try
     XB_Identity(r,meta);

@@ -203,6 +203,25 @@ class Consultas(unittest.TestCase):
         clave = self.datos("element", "IronSword", "KWDA - Keywords\\[0]")
         self.assertIn("WeapTypeSword", json.dumps(clave))
 
+    def test_un_enlace_a_otro_elemento_no_se_presenta_como_registro(self):
+        from unittest.mock import patch
+
+        from tests.simulador.modelo import Motor
+
+        normal = Motor.f_linksto
+
+        def local(motor, e):
+            if e and e.d.firma == "FULL":
+                return {"r": motor.ref(e.dueno.hijo("EDID"))}
+            return normal(motor, e)
+
+        with patch.object(Motor, "f_linksto", local):
+            datos = self.datos("element", "IronSword", "FULL")
+            self.assertIn("EDID", datos["linked_path"])
+            self.assertNotIn("links_to", datos)
+            arbol = self.datos("record", "IronSword")["record"][0]["tree"]
+            self.assertTrue(any("EDID" in n.get("linked_path", "") for n in arbol))
+
     def test_referencias(self):
         datos = self.datos("references", "Skyrim.esm:12EB7")
         self.assertEqual([r["edid"] for r in datos["references"]], ["Cofre"])

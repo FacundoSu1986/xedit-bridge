@@ -321,6 +321,10 @@ _EDIT = {
             "description": "record to point to: 'Plugin.esp:000804', EditorID, '@key' of a record "
             "in this plan, or null",
         },
+        "expected_ref": {
+            "type": "string",
+            "description": "For set with ref, require a field already linked to this stable record_key.",
+        },
         "expected": {
             **workflows.TEXT,
             "description": "Require this exact current edit value before changing a field.",

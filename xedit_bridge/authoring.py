@@ -181,6 +181,7 @@ def _edit(raw: Any, where: str, keys: set[str], own: dict | None) -> dict[str, A
         "from",
         "record",
         "expected",
+        "expected_ref",
         "text",
         "unique",
         "all_matches",
@@ -200,6 +201,17 @@ def _edit(raw: Any, where: str, keys: set[str], own: dict | None) -> dict[str, A
         _need(action == "flags", where, "only flags can be changed in the record header")
     out: dict[str, Any] = {"action": action, "path": "\\".join(segs), "segs": segs}
     used = {"action", "path"}
+    if "expected_ref" in item:
+        _need(
+            action == "set" and "ref" in item and "text" not in item,
+            where,
+            "expected_ref requires set with ref",
+        )
+        try:
+            out["expected_ref"] = ops.stable_key(item["expected_ref"])
+        except ValueError as exc:
+            raise PlanError(f"{where}.expected_ref: {exc}") from None
+        used.add("expected_ref")
     if "expected" in item:
         _need(
             action in ("set", "copy", "flags", "remove"),
@@ -609,6 +621,8 @@ def _check_edits(record: dict, result: dict) -> list[str]:
         if edit["action"] != got.get("action") or edit["path"] != got.get("path"):
             errors.append(f"{where}: mismatched edit result")
             continue
+        if "expected_ref" in edit and got.get("before_ref") != edit["expected_ref"]:
+            errors.append(f"{where}: original reference was not verified")
         if "template" in edit and got.get("template") != edit["template"]:
             errors.append(f"{where}: unverified list template")
         if "expected" in edit and got.get("before") != edit["expected"]:

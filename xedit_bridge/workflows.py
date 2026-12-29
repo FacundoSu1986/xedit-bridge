@@ -36,6 +36,15 @@ WORKFLOWS = {
             ["record", "path", "from"],
         ),
     ),
+    "xedit_redirect": (
+        "Replace specific links on current winners. Get path and links_to.record_key from the xedit_record tree. "
+        "Use stable Plugin.esp:localID for record, expected_ref (old) and ref (new). Rejects mismatches. Preview only.",
+        "changes",
+        _rows(
+            {"record": IDENT, "path": PATH, "expected_ref": IDENT, "ref": IDENT},
+            ["record", "path", "expected_ref", "ref"],
+        ),
+    ),
     "xedit_translate": (
         "Prepare a translation preview. Each expected value must still equal the current text. "
         "Only existing text fields are accepted. Text beginning with @ stays literal.",
@@ -151,6 +160,13 @@ def plan(name: str, args: dict) -> dict:
     else:
         grouped: dict[str, dict] = {}
         for row in rows:
+            if name == "xedit_redirect":
+                row = {
+                    **row,
+                    **{k: ops.stable_key(row[k]) for k in ("record", "expected_ref", "ref")},
+                }
+                if row["expected_ref"].casefold() == row["ref"].casefold():
+                    raise ValueError("The new reference must differ from the existing one")
             ident = row["record"]
             group = grouped.setdefault(ident.strip().casefold(), {"record": ident, "edits": []})
             if name == "xedit_leveled_list":

@@ -228,6 +228,7 @@ El informe completo queda en `.bridge/<instancia>/work/patches/<run>/report.json
 | `xedit_conflicts` | Registros de un tipo que cambian varios plugins. |
 | `xedit_snapshot` | Origen de la copia y orden de carga según el motor. |
 | `xedit_proposal` | Vista previa de una decisión de daño o valor de un arma. |
+| `xedit_redirect` | Reemplazar enlaces en rutas elegidas si cada destino anterior conserva su identidad. |
 | `xedit_merge` | Ensayar una fusión por campo entre versiones de varios registros. |
 | `xedit_recipe` | Preparar recetas de fabricación COBJ y sumar cantidades repetidas. |
 | `xedit_list_cycles` | Buscar referencias circulares entre listas ganadoras y señalar entradas sin resolver. |

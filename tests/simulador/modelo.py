@@ -1113,6 +1113,8 @@ class Motor:
         return "dtArray" if e.d.clase == "lista" else "dtStruct"
 
     def f_elementtype(self, e):
+        if isinstance(e, Registro):
+            return 1
         return 5 if isinstance(e, Elemento) and e.d.clase == "lista" and not e.d.firma else 3
 
     def f_add(self, e, nombre, _silencioso):

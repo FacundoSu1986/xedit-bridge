@@ -11,6 +11,7 @@
   "caConflictCritical": 6,
   "ctIdenticalToMaster": 3,
   "ctIdenticalToMasterWinsConflict": 9,
+  "etMainRecord": 1,
   "etSubRecordArray": 5,
   "etArray": 7,
   "dtArray": 16

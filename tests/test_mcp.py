@@ -113,6 +113,20 @@ class Servidor(unittest.TestCase):
                 "changes": [{"record": "IronSword", "path": "FULL", "from": "Skyrim.esm"}],
             },
         ),
+        "xedit_redirect": (
+            "patch",
+            {
+                "name": "Mi",
+                "changes": [
+                    {
+                        "record": "Skyrim.esm:009100",
+                        "path": r"Items\[0]\CNTO\Item",
+                        "expected_ref": "Skyrim.esm:012EB7",
+                        "ref": "Ultimo.esp:000800",
+                    }
+                ],
+            },
+        ),
         "xedit_translate": (
             "patch",
             {
