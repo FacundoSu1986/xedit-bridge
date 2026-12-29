@@ -62,3 +62,7 @@ jobs:
           echo "XEDIT_SIM_HOST=$(tail -n 1 construir.log)" >> "$GITHUB_ENV"
       - name: Pruebas con el intérprete
         run: python -B -m unittest discover -s tests -v
+      - name: Probar por stdio todas las herramientas publicadas con el SDK oficial de MCP
+        run: |
+          python -m pip install -r tests/requirements-sdk.txt
+          python -B -m tests.protocolo
