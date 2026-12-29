@@ -53,7 +53,7 @@ _SCAN = r"""
             XB_WalkConflicts(g,sig,req.S['fields'],indexed,winners,req.B['real_only'],arr,j,n,req.I['limit'])
           else
             XB_WalkGroup(g,sig,req.S['edid_contains'],req.S['name_contains'],req.S['fields'],
-              parentID,indexed,winners,arr,j,n,req.I['limit']);
+              parentID,req.O['where'],indexed,winners,arr,j,n,req.I['limit']);
       end;
     end;
     if winners then

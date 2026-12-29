@@ -284,6 +284,17 @@ async def sesion(escritura):
         ]
         assert (await pedir("schema", {**ident, "path": DANO}))["constraints"]["maximum"] == 65535
         assert (await pedir("scan", {"signature": "WEAP"}))["coverage_complete"]
+        matching = await pedir(
+            "scan",
+            {
+                "signature": "WEAP",
+                "where": {
+                    "has_overrides": True,
+                    "fields": [{"path": DANO, "op": "eq", "value": "9"}],
+                },
+            },
+        )
+        assert [row["edid"] for row in matching["records"]] == ["IronSword"]
         query = await pedir("query", {"signature": "WEAP", "fields": [DANO]})
         assert any(row["edid"] == "IronSword" and row[DANO] == "9" for row in query["records"])
         rec = await pedir("record", ident)

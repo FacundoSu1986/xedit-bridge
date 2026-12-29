@@ -21,7 +21,10 @@ from __future__ import annotations
 import re
 from typing import Iterable
 
-PRELUDE = r"""
+from . import filters
+
+PRELUDE = (
+    r"""
 const
   XB_OUT = @OUT@;
 
@@ -625,10 +628,13 @@ begin
   end;
 end;
 
+"""
+    + filters.PRELUDE
+    + r"""
 { For top-level groups use direct lookup. For nested signatures scan
   IwbFile.Records instead of assuming a group of the same name exists. }
 procedure XB_WalkGroup(aGroup: IInterface; const sig, filter, nameFilter, fields, parentID: string;
-  indexed, winners: Boolean; arr: TJsonArray; var skip, n: Integer; limit: Integer);
+  flt: TJsonObject; indexed, winners: Boolean; arr: TJsonArray; var skip, n: Integer; limit: Integer);
 var
   i, total: Integer;
   r: IInterface;
@@ -652,7 +658,8 @@ begin
       try
         s := Signature(r);
       except
-        s := '';
+        XB_Fail('could not read record signature');
+        Exit;
       end;
     end;
     if (s = sig) or ((sig = '*') and (s <> '') and (s <> 'GRUP') and (s <> 'TES4')) then begin
@@ -663,6 +670,7 @@ begin
         take := XB_InParent(r, parentID, nil);
       if take then
         take := XB_Matches(r, filter, nameFilter);
+      if take then take := XB_Filtered(r,flt);
       if take then begin
         if skip > 0 then
           Dec(skip)
@@ -677,7 +685,7 @@ begin
       end;
     end else begin
       if s = 'GRUP' then
-        XB_WalkGroup(r, sig, filter, nameFilter, fields, parentID, False, winners, arr, skip, n, limit);
+        XB_WalkGroup(r, sig, filter, nameFilter, fields, parentID, flt, False, winners, arr, skip, n, limit);
     end;
   end;
 end;
@@ -732,7 +740,8 @@ begin
       try
         s := Signature(r);
       except
-        s := '';
+        XB_Fail('could not read record signature');
+        Exit;
       end;
     end;
     if (s = sig) or ((sig = '*') and (s <> '') and (s <> 'GRUP') and (s <> 'TES4')) then begin
@@ -758,7 +767,7 @@ begin
           it.I['override_count'] := OverrideCount(m);
           it.I['load_order'] := GetLoadOrder(GetFile(r));
           it.S['level'] := level;
-          it.B['identical_to_master'] := ConflictThisForMainRecord(r) = ctIdenticalToMaster;
+          it.B['identical_to_master'] := XB_Identical(r);
           XB_FillFields(r, fields, it);
           Inc(n);
         end;
@@ -770,6 +779,7 @@ begin
   end;
 end;
 """
+)
 
 TEMPLATE = r"""unit XBTask;
 
@@ -780,7 +790,7 @@ var
   f, r, g, c, t, el, w, u: IInterface;
   i, j, n: Integer;
   arr, recs, eds: TJsonArray;
-  it, pl, batch: TJsonObject;
+  it, pl, batch, flt: TJsonObject;
   parentID: string;
   sl: TStringList;
   fs: TFileStream;
@@ -1016,6 +1026,7 @@ def body_query(
     offset: int = 0,
     indexed: bool = False,
     parent: tuple[str, str, str] | None = None,
+    where: dict | None = None,
 ) -> str:
     indexed = indexed or signature not in _TOP
     find_parent = ""
@@ -1029,9 +1040,9 @@ def body_query(
     call = (
         f"XB_WalkGroup(g, {pliteral(signature)}, {pliteral((edid_contains or '').lower())}, "
         f"{pliteral((name_contains or '').lower())}, {pliteral(field_spec)}, "
-        f"parentID, {indexed}, {plugin is None}, arr, j, n, {int(limit)})"
+        f"parentID, flt, {indexed}, {plugin is None}, arr, j, n, {int(limit)})"
     )
-    return f"""
+    scan = f"""
     parentID := '';
     {find_parent}
     arr := XB_R.A['records'];
@@ -1039,6 +1050,18 @@ def body_query(
     n := 0;
     XB_R.B['truncated'] := False;
     {_each_file(plugin, call, signature, indexed).strip()}
+    """
+
+    if not where:
+        return "    flt := nil;\n" + scan
+    return f"""
+    flt := TJsonObject.Create;
+    try
+      {filters.initialize(where)}
+      {scan}
+    finally
+      flt.Free;
+    end;
     """
 
 

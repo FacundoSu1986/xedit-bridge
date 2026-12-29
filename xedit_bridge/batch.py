@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from . import ops, pascal, schema
+from . import filters, ops, pascal, schema
 from .config import Profile
 from .runner import RunResult
 
@@ -72,7 +72,7 @@ def compile_item(api: ops.Ops, prof: Profile, item: dict[str, Any]) -> Task:
     if op in ("query", "scan"):
         allowed.update(("edid_contains", "name_contains"))
     if op == "scan":
-        allowed.add("parent")
+        allowed.update(("parent", "where"))
     if op == "conflicts":
         allowed.add("real_only")
     if op == "references":
@@ -125,14 +125,28 @@ def compile_item(api: ops.Ops, prof: Profile, item: dict[str, Any]) -> Task:
             if not owner or kind != "formid":
                 raise ValueError("parent requires Plugin.esp:localID")
             ancestor = (owner, kind, value)
-        filters = [
+        if "where" in item and not isinstance(item["where"], dict):
+            raise ValueError("where must be an object")
+        where = filters.normalize(item.get("where"), prof)
+        if where:
+            item = {**item, "where": where}
+        terms = [
             ops._text(k, item.get(k), ops.MAX_IDENT) for k in ("edid_contains", "name_contains")
         ]
         return Task(
             op,
             item,
             pascal.body_query(
-                sig, plugin, filters[0], limit, fields, filters[1], offset, op == "scan", ancestor
+                sig,
+                plugin,
+                terms[0],
+                limit,
+                fields,
+                terms[1],
+                offset,
+                op == "scan",
+                ancestor,
+                where,
             ),
             limit,
         )

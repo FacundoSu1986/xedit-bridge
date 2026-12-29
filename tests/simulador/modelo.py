@@ -925,7 +925,9 @@ class Motor:
     def f_conflictthisformainrecord(self, r):
         cadena = self.m.cadena(r.identidad)
         igual = [e.guardar() for e in r.hijos[1:]] == [e.guardar() for e in cadena[0].hijos[1:]]
-        return 3 if r is not cadena[0] and igual else 8
+        if r is not cadena[0] and igual:
+            return 9 if r is cadena[-1] and self._nivel(r) >= 4 else 3
+        return 8
 
     def f_buildref(self, a):
         self.m.referencias_listas.add(a.nombre)

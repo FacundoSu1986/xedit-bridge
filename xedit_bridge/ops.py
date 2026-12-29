@@ -7,7 +7,7 @@ import time
 from typing import NamedTuple
 
 from . import config as cfgmod
-from . import fsx, pascal
+from . import filters, fsx, pascal, safety
 from . import proposal as proposal_mod
 from .runner import Bridge, RunResult
 
@@ -44,6 +44,8 @@ def _text(name: str, value: str | None, limit: int) -> str:
         return ""
     if not isinstance(value, str):
         raise ValueError(f"{name} must be a string")
+    if safety.clean_text(value) != value or any(c in value for c in "\r\n\t"):
+        raise ValueError(f"{name} must not contain control or invisible characters")
     if len(value) > limit:
         raise ValueError(f"{name} is too long ({len(value)} > {limit} characters)")
     return value
@@ -101,14 +103,14 @@ def _in_order(prof, requested: str | None) -> str | None:
 
 
 def _signature(value: str) -> str:
-    if not isinstance(value, str) or not SIGNATURE_RE.match(value):
+    if not isinstance(value, str) or not SIGNATURE_RE.fullmatch(value):
         raise ValueError("signature must be 4 letters/digits, e.g. WEAP")
     return value.upper()
 
 
 #: Claves propias del informe: un campo con ese nombre las pisaría.
 RESERVED_FIELDS = frozenset(
-    "absent count deleted edid file formid identical_to_master is_master is_winner level "
+    "absent read_errors count deleted edid file formid identical_to_master is_master is_winner level "
     "load_order master_file override_count sig winner_file record_key origin_file local_id wins parents injected".split()
 )
 
@@ -261,6 +263,7 @@ class Ops:
         offset: int = 0,
         indexed: bool = False,
         parent: str | None = None,
+        where: dict | None = None,
     ) -> RunResult:
         """Records of one type. Without a plugin, the winning ones of the whole load order."""
         try:
@@ -278,13 +281,25 @@ class Ops:
             fields = _validate_fields(fields)
             plugin = _plugin_name(plugin)
             prof = self._profile(profile, plugin)
+            if where is not None and not indexed:
+                raise ValueError("where requires scan")
+            where = filters.normalize(where, prof)
             target = _in_order(prof, plugin)
             if target is None and prof.snapshot_id is None:
                 target = prof.target  # Una admisión existe para auditar su objetivo.
         except ValueError as exc:
             return RunResult(ok=False, error=str(exc))
         body = pascal.body_query(
-            sig, target, edid_contains, limit, fields, name_contains, offset, indexed, ancestor
+            sig,
+            target,
+            edid_contains,
+            limit,
+            fields,
+            name_contains,
+            offset,
+            indexed,
+            ancestor,
+            where,
         )
         return self._paged(self._run(body, prof, timeout), offset)
 

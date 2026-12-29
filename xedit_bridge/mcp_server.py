@@ -22,6 +22,7 @@ from . import (
     __version__,
     authoring,
     batch,
+    filters,
     inspection,
     jobs,
     leveled,
@@ -525,6 +526,7 @@ TOOLS += [
             "plugin": _VERSION,
             "fields": _FIELDS,
             "limit": _LIMIT,
+            "where": filters.SCHEMA,
             "parent": {**_S, "description": "parent key like Skyrim.esm:000123"},
             "edid_contains": _S,
             "name_contains": _S,
@@ -852,6 +854,10 @@ def _check_args(name: str, args: Any) -> dict[str, Any]:
     if not isinstance(args, dict):
         raise ValueError("arguments must be an object")
     schema = _SCHEMAS[name]
+    if "where" in args and not isinstance(args["where"], dict):
+        raise ValueError("where must be an object")
+    if name == "xedit_scan" and "signature" in args and not args["signature"]:
+        raise ValueError("Omit signature to scan all record types")
     if "replace" in args and type(args["replace"]) is not bool:
         raise ValueError("replace must be a JSON boolean")
     if "snapshot_id" in args and (
@@ -981,6 +987,8 @@ def capabilities(cfg: cfgmod.Config) -> dict:
         "missing_strings": prof.missing_strings if prof else [],
         "record_definitions": "xedit_schema",
         "scan": "file_record_index",
+        "scan_filter_flags": list(filters.FLAGS),
+        "scan_predicates": list(filters.OPS),
         "references": ["incoming", "outgoing"],
         "patch": {
             "workflows": sorted(workflows.WORKFLOWS),
@@ -1402,6 +1410,7 @@ class Server:
                     text("signature") or ("*" if name == "xedit_scan" else ""),
                     indexed=name == "xedit_scan",
                     parent=text("parent"),
+                    where=args.get("where"),
                     plugin=text("plugin"),
                     edid_contains=text("edid_contains"),
                     name_contains=text("name_contains"),

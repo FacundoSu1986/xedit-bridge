@@ -147,6 +147,7 @@ class ReadSession:
             "limit": limit,
             "end": pos + (limit if task.op == "references" else raw.get("max_children", 200)),
             "fields": "|".join(raw.get("fields", [])),
+            "where": raw.get("where") or {},
             "max_nodes": raw.get("max_nodes", 400),
             "path": ops._path(raw.get("path")),
             "direction": raw.get("direction", "incoming"),

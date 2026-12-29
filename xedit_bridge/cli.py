@@ -113,6 +113,9 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument("signature", nargs="?", default="*")
     scan.add_argument("--parent", help="Plugin.esp:FormID del registro padre")
     scan.add_argument("--plugin")
+    scan.add_argument(
+        "--where", type=Path, help="archivo JSON con condiciones sobre registros y campos"
+    )
     scan.add_argument("--edid-like")
     scan.add_argument("--name-like")
     scan.add_argument("--limit", type=int, default=100)
@@ -534,11 +537,17 @@ def _execute(args: argparse.Namespace) -> int:
         return _emit(ops.plugins(args.profile, args.timeout), args.json)
     if args.cmd in ("query", "scan"):
         fields = [(f, f) for f in args.field]
+        where = None
+        if getattr(args, "where", None):
+            where = json.loads(args.where.read_text(encoding="utf-8-sig"))
+            if not isinstance(where, dict):
+                raise ValueError("--where requires a JSON object")
         return _emit(
             ops.query(
                 args.signature,
                 indexed=args.cmd == "scan",
                 parent=getattr(args, "parent", None),
+                where=where,
                 plugin=args.plugin,
                 edid_contains=args.edid_like,
                 name_contains=args.name_like,
