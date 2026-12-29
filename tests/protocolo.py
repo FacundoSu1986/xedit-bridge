@@ -23,6 +23,7 @@ from tests.simulador.puente import Simulacion
 from tests.test_auditor import HERRAMIENTAS_HABILITABLES, HERRAMIENTAS_MCP
 from tests.test_authoring import DANO, cambio, mundo, plan
 from tests.test_confirmacion import solicitud
+from tests.test_documentacion import bloques
 from xedit_bridge import (
     admission,
     authoring,
@@ -271,6 +272,23 @@ async def sesion(escritura):
                 data = await pedir(tool, {} if tool == "refresh" else plan(cambio()), False)
                 assert data["error_code"] == "PERMISSION_DENIED"
             return out
+        guia = (REPO / "docs/CONTROL_IA.md").read_text(encoding="utf-8")
+        ejecutados = []
+        for ejemplo in bloques(guia, "json"):
+            solicitud_doc = json.loads(ejemplo.replace("0123456789abcdef", cap["snapshot_id"]))
+            herramienta = solicitud_doc["name"]
+            assert herramienta in HERRAMIENTAS_MCP
+            doc = await pedir(herramienta.removeprefix("xedit_"), solicitud_doc["arguments"])
+            if herramienta in (
+                "xedit_patch_preview",
+                "xedit_merge",
+                "xedit_translate",
+                "xedit_leveled_list",
+                "xedit_redirect",
+            ):
+                assert doc["publishable"] and doc["review_complete"]
+            ejecutados.append(herramienta)
+        out["ejemplos_guia"] = ejecutados
         ident = {"ident": "Skyrim.esm:012EB7"}
         informe = await pedir("compare", {"left": ident, "right": {**ident, "plugin": "Armas.esp"}})
         assert informe["same_record"] and informe["changes"][0]["after"] == "9"
