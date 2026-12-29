@@ -97,6 +97,7 @@ class Transporte(unittest.TestCase):
 
 class Servidor(unittest.TestCase):
     OPERACIONES = {
+        "xedit_compare": ("compare", {"left": {"ident": "IronSword"}, "right": {"ident": "Daga"}}),
         "xedit_batch_read": ("batch_read", {"requests": [{"op": "plugins"}]}),
         "xedit_resolve": ("resolve", {"ident": "Prueba.esp:000804"}),
         "xedit_scan": ("query", {}),
@@ -181,6 +182,8 @@ class Servidor(unittest.TestCase):
                     "xedit_status",
                     "xedit_job",
                     "xedit_capabilities",
+                    "xedit_dependencies",
+                    "xedit_snapshot_diff",
                     "xedit_patch_details",
                     "xedit_jobs",
                     "xedit_session",

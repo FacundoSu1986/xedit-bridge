@@ -209,6 +209,9 @@ El informe completo queda en `.bridge/<instancia>/work/patches/<run>/report.json
 | `xedit_schema` | Enumerar firmas, consultar opciones y distinguir definiciones documentadas de campos presentes. |
 | `xedit_session` | Abrir una sesión supervisada de lectura para varios lotes y cerrarla verificando la integridad. |
 | `xedit_batch_read` | Resolver hasta 32 consultas de lectura en una sola apertura del motor. |
+| `xedit_compare` | Comparar los campos de dos versiones o dos registros del mismo tipo en una sesión. |
+| `xedit_snapshot_diff` | Ver qué plugins, textos y posiciones relativas cambiaron entre dos capturas. |
+| `xedit_dependencies` | Consultar los masters y los plugins dependientes directos e indirectos. |
 | `xedit_scan` | Recorrer el índice completo, con filtro opcional por celda, mundo o diálogo contenedor. |
 | `xedit_jobs` | Ver trabajos recientes y tiempos p50 y p95 de las llamadas completadas. |
 | `xedit_cancel_job` | Solicitar la cancelación del trabajo activo antes de publicar o recapturar. |

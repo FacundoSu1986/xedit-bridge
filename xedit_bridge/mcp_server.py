@@ -18,7 +18,17 @@ from pathlib import Path
 from typing import Any, overload
 from uuid import uuid4
 
-from . import __version__, authoring, batch, jobs, publication, review, safety, workflows
+from . import (
+    __version__,
+    authoring,
+    batch,
+    inspection,
+    jobs,
+    publication,
+    review,
+    safety,
+    workflows,
+)
 from . import config as cfgmod
 from . import ops as ops_mod
 from .native import AUTHORITY
@@ -600,6 +610,37 @@ TOOLS += [
         timeout=False,
     ),
 ]
+_SIDE = {
+    "type": "object",
+    "properties": {"ident": _IDENT, "plugin": _VERSION},
+    "required": ["ident"],
+    "additionalProperties": False,
+}
+TOOLS.extend(
+    [
+        _tool(
+            "xedit_compare",
+            "Compare editable contents of two versions or records of the same signature in one session. Each side takes ident and optional plugin. Returns field differences.",
+            {"left": _SIDE, "right": _SIDE, "snapshot_id": _SNAPSHOT},
+            ("left", "right"),
+        ),
+        _tool(
+            "xedit_dependencies",
+            "Read all direct and transitive masters and dependents of one plugin from a snapshot manifest.",
+            {"plugin": _S, "snapshot_id": _SNAPSHOT},
+            ("plugin",),
+            timeout=False,
+        ),
+        _tool(
+            "xedit_snapshot_diff",
+            "Compare two captured inventories, including source, plugin hashes, relative order and localized strings. The second snapshot defaults to the latest.",
+            {"base_snapshot_id": _SNAPSHOT, "snapshot_id": _SNAPSHOT},
+            ("base_snapshot_id",),
+            timeout=False,
+        ),
+    ]
+)
+
 for _wf, (_description, _rows, _definition) in workflows.WORKFLOWS.items():
     TOOLS.append(
         _tool(
@@ -629,6 +670,8 @@ _IMMEDIATE = frozenset(
     {
         "xedit_status",
         "xedit_capabilities",
+        "xedit_snapshot_diff",
+        "xedit_dependencies",
         "xedit_job",
         "xedit_patch_details",
         "xedit_jobs",
@@ -1189,6 +1232,29 @@ class Server:
         timeout = _int_arg(args, "timeout", None)
         if timeout is not None:
             cfg.bound_timeout(timeout)
+        if name == "xedit_dependencies":
+            return reply(
+                RunResult(
+                    True,
+                    data=inspection.dependencies(cfg, text("plugin") or "", text("snapshot_id")),
+                )
+            )
+        if name == "xedit_snapshot_diff":
+            return reply(
+                RunResult(
+                    True,
+                    data=inspection.snapshot_diff(
+                        cfg, text("base_snapshot_id") or "", text("snapshot_id")
+                    ),
+                )
+            )
+        if name == "xedit_compare":
+            return reply(
+                ops.compare(
+                    args["left"], args["right"], snapshot_id=text("snapshot_id"), timeout=timeout
+                ),
+                authoring.MAX_VALUE,
+            )
         if name == "xedit_verify_patch":
             return reply(
                 ops.verify_patch(

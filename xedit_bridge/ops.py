@@ -551,6 +551,13 @@ class Ops:
         body = pascal.body_conflicts_scan(sig, target, limit, fields, real_only, offset)
         return self._paged(self._run(body, prof, timeout), offset)
 
+    def compare(
+        self, left: dict, right: dict, snapshot_id: str | None = None, timeout: int | None = None
+    ) -> RunResult:
+        from . import inspection
+
+        return inspection.compare(self, left, right, snapshot_id, timeout)
+
     def verify_patch(
         self, name: str, snapshot_id: str | None = None, timeout: int | None = None
     ) -> RunResult:

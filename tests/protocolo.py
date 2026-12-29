@@ -271,6 +271,9 @@ async def sesion(escritura):
                 assert data["error_code"] == "PERMISSION_DENIED"
             return out
         ident = {"ident": "Skyrim.esm:012EB7"}
+        informe = await pedir("compare", {"left": ident, "right": {**ident, "plugin": "Armas.esp"}})
+        assert informe["same_record"] and informe["changes"][0]["after"] == "9"
+        assert "Skyrim.esm" in (await pedir("dependencies", {"plugin": "Armas.esp"}))["masters"]
         await pedir("plugins")
         await pedir("plugin_contents", {"plugin": "Armas.esp"})
         assert (await pedir("resolve", {"ident": "IronSword"}))["resolved"]["record_key"] == ident[
@@ -385,6 +388,8 @@ async def sesion(escritura):
             "verify_patch", {"name": archivo.name, "snapshot_id": nuevo["snapshot_id"]}
         )
         assert verificado["all_win"] and verificado["artifact_matches"]
+        diferencia = await pedir("snapshot_diff", {"base_snapshot_id": snap["snapshot_id"]})
+        assert diferencia["added"] == ["Prueba.esp"]
         out["recaptura_verificada"] = True
         out["sin_probar"] = sorted(set(tools) - set(log))
         assert not out["sin_probar"], out["sin_probar"]
