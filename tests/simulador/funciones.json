@@ -33,6 +33,9 @@
    3,
    4
   ],
+  "BaseRecord": [
+   1
+  ],
   "BuildRef": [
    1
   ],
@@ -132,6 +135,9 @@
   "GetFileName": [
    1
   ],
+  "GetFormVersion": [
+   1
+  ],
   "GetIsDeleted": [
    1
   ],
@@ -139,6 +145,15 @@
    1
   ],
   "GetIsESM": [
+   1
+  ],
+  "GetIsInitiallyDisabled": [
+   1
+  ],
+  "GetIsPersistent": [
+   1
+  ],
+  "GetIsVisibleWhenDistant": [
    1
   ],
   "GetLoadOrder": [
@@ -166,6 +181,9 @@
    1
   ],
   "IsInjected": [
+   1
+  ],
+  "IsMaster": [
    1
   ],
   "IsSorted": [

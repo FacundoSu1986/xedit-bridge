@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from . import admission, authoring_pas, fsx, labgate, native, ops, publication, safety
+from . import admission, authoring_pas, fsx, labgate, native, ops, publication, safety, schema
 from .config import Config, Profile
 from .patch import Staging, _finish, _normalize_value, _stage, lost_text
 from .runner import Bridge, RunResult
@@ -564,7 +564,14 @@ def _accepted(got: str, want: str, info: dict | None = None) -> bool:
 def _check_edits(record: dict, result: dict) -> list[str]:
     errors = []
 
-    def compare(want: dict, got: dict, where: str) -> None:
+    def compare(want: dict, got: dict, where: str, prefix: str = "") -> None:
+        path = prefix + want["path"]
+        rule = schema.constraints(result.get("sig", ""), path)
+        if rule and rule["kind"] == "integer" and "value" in want:
+            low, high = rule["minimum"], rule["maximum"]
+            value = want["value"]
+            if not re.fullmatch(r"-?[0-9]{1,20}", value) or not low <= int(value) <= high:
+                errors.append(f"{where}: {path} outside integer range {low}..{high}")
         if got.get("path") != want["path"] or "after" not in got:
             errors.append(f"{where}: missing field result")
         elif "value" in want and not _accepted(got["after"], want["value"], got):
@@ -605,7 +612,7 @@ def _check_edits(record: dict, result: dict) -> list[str]:
             errors.append(f"{where}: missing or extra fields")
             continue
         for want, sub in zip(wanted, returned, strict=True):
-            compare(want, sub, f"{where}, field {want['path']}")
+            compare(want, sub, f"{where}, field {want['path']}", edit["path"] + "\\[]\\")
         if edit["action"] == "copy":
             if not got.get("want") or not got.get("got"):
                 errors.append(f"{where}: no copy result")

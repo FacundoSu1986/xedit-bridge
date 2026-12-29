@@ -888,6 +888,24 @@ class Motor:
     def f_overridebyindex(self, r, i):
         return {"r": self.ref(self.m.cadena(r.identidad)[i + 1])}
 
+    def f_getformversion(self, r):
+        return 44
+
+    def f_ismaster(self, r):
+        return self.m.cadena(r.identidad)[0] is r
+
+    def f_getisinitiallydisabled(self, r):
+        return str(r.ruta(r"Record Header\Record Flags").v)[2:3] == "1"
+
+    def f_getispersistent(self, r):
+        return False
+
+    def f_getisvisiblewhendistant(self, r):
+        return False
+
+    def f_baserecord(self, r):
+        return self.f_linksto(r.hijo("NAME"))
+
     def f_getisdeleted(self, r):
         return r.eliminado if isinstance(r, Registro) else False
 

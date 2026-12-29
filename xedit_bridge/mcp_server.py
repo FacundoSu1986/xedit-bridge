@@ -27,6 +27,7 @@ from . import (
     publication,
     review,
     safety,
+    schema,
     worker_pas,
     workflows,
 )
@@ -553,7 +554,9 @@ for _item in TOOLS:
         )
     if _item["name"] == "xedit_record":
         _item["description"] = (
-            "Read a record with reusable field paths. Follow next_cursor when tree_truncated is true."
+            "Read reusable field paths, flags, form version, container chain, required masters "
+            "and REFR/ACHR base record. Follow next_cursor when tree_truncated is true."
+            + _UNTRUSTED
         )
 
 
@@ -954,6 +957,7 @@ def capabilities(cfg: cfgmod.Config) -> dict:
         "permissions": status["permissions"],
         "tools": [t["name"] for t in available_tools(status["permissions"])],
         "constraints_complete": False,
+        "signatures_with_documented_fields": schema.signatures(),
         "batch_operations": list(batch.OPERATIONS),
         "read_session": {
             "experimental": True,

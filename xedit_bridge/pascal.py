@@ -526,7 +526,8 @@ begin
             obj.A['absent'].Add(path);
       except
         obj.S[path] := '';
-        obj.A['absent'].Add(path);
+        obj.A['read_errors'].Add(path);
+        XB_Fail('could not read field ' + path);
       end;
     end;
   end;
@@ -592,6 +593,36 @@ begin
   it.B['injected'] := IsInjected(r);
   if GetIsDeleted(r) then it.B['deleted'] := True;
   XB_InParent(r, '', it.A['parents']);
+end;
+
+{ Propiedades del registro seleccionado. Consultar los maestros segun el
+  motor es distinto a enumerar las dependencias de todo el archivo. }
+procedure XB_RecordDetails(r: IInterface; obj: TJsonObject);
+var
+  base: IInterface;
+  sl: TStringList;
+  i: Integer;
+  arr: TJsonArray;
+begin
+  XB_Row(r, obj);
+  obj.I['form_version'] := GetFormVersion(r);
+  obj.B['is_master_record'] := IsMaster(r);
+  obj.B['deleted'] := GetIsDeleted(r);
+  obj.B['initially_disabled'] := GetIsInitiallyDisabled(r);
+  obj.B['persistent'] := GetIsPersistent(r);
+  obj.B['visible_when_distant'] := GetIsVisibleWhenDistant(r);
+  if (Signature(r) = 'REFR') or (Signature(r) = 'ACHR') then begin
+    base := BaseRecord(r);
+    if Assigned(base) then XB_Row(base, obj.O['base_record']);
+  end;
+  sl := TStringList.Create;
+  try
+    ReportRequiredMasters(r, sl, False, True);
+    arr := obj.A['required_masters'];
+    for i := 0 to sl.Count - 1 do arr.Add(sl[i]);
+  finally
+    sl.Free;
+  end;
 end;
 
 { For top-level groups use direct lookup. For nested signatures scan
@@ -1032,11 +1063,7 @@ def _record(find: str, requested: str, offset: str, nodes: str) -> str:
     {find}
     if Assigned(r) then begin
       it := XB_R.A['record'].AddObject;
-      it.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
-      XB_Identity(r, it);
-      it.S['sig'] := Signature(r);
-      it.S['edid'] := EditorID(r);
-      it.S['file'] := GetFileName(GetFile(r));
+      XB_RecordDetails(r, it);
       s := {requested};
       it.S['requested_file'] := s;
       if (s <> '') and not XB_Same(GetFileName(GetFile(r)), s) then
