@@ -816,6 +816,13 @@ def _check_args(name: str, args: Any) -> dict[str, Any]:
     if not isinstance(args, dict):
         raise ValueError("arguments must be an object")
     schema = _SCHEMAS[name]
+    if "replace" in args and type(args["replace"]) is not bool:
+        raise ValueError("replace must be a JSON boolean")
+    if "snapshot_id" in args and (
+        not isinstance(args["snapshot_id"], str)
+        or not re.fullmatch("[a-f0-9]{16}", args["snapshot_id"])
+    ):
+        raise ValueError("snapshot_id must contain 16 hexadecimal characters")
     unknown = sorted(set(args) - set(schema["properties"]))
     if unknown:
         raise ValueError(f"unknown argument(s) for {name}: {', '.join(unknown)}")

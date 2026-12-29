@@ -87,6 +87,37 @@ class Confirmacion(unittest.TestCase):
         self.ejecutar("xedit_patch_commit", peticion, False)
         self.assertEqual(self.destino.read_bytes(), b"cambio local")
 
+    def test_no_hereda_el_permiso_una_carpeta_que_reutiliza_el_nombre(self):
+        vista = self.vista()
+        carpeta = self.destino.parent
+        carpeta.rename(carpeta.with_name("salida_anterior"))
+        carpeta.mkdir()
+        self.ejecutar("xedit_patch_commit", solicitud(vista), False)
+        self.assertFalse(self.destino.exists())
+        self.assertFalse(self.cfg.status()["ai_writing"]["enabled"])
+
+    def test_si_aparece_un_mod_ajeno_se_detiene_la_publicacion(self):
+        vista = self.vista()
+        ajeno = self.destino.with_name("Ajeno.esp")
+        ajeno.write_bytes(b"intacto")
+        self.ejecutar("xedit_patch_commit", solicitud(vista), False)
+        self.assertFalse(self.destino.exists())
+        self.assertEqual(ajeno.read_bytes(), b"intacto")
+
+    def test_confirmacion_rechaza_reemplazo_no_booleano_y_captura_nula(self):
+        for extra in ({"replace": "false"}, {"replace": None}, {"snapshot_id": None}):
+            with self.subTest(extra=extra):
+                self.ejecutar("xedit_patch_preview", dict(self.plan, **extra), False)
+        self.assertEqual(len(self.sim.sesiones), 0)
+
+    def test_no_acepta_meta_reescrita_como_si_fuera_otra_captura(self):
+        vista = self.vista()
+        ruta = Path(vista["report_path"]).with_name("review.json")
+        estado = fsx.read(ruta)
+        estado["meta"]["snapshot_id"] = "1" * 16
+        fsx.replace(ruta, estado)
+        self.ejecutar("xedit_patch_details", {"preview_id": vista["preview_id"]}, False)
+
     def test_otra_captura_invalida_la_vista(self):
         peticion = solicitud(self.vista())
         with patch.object(admission, "snapshot_for", return_value=perfil(self.cfg, mundo())):

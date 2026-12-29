@@ -111,6 +111,22 @@ class PublicacionSegura(unittest.TestCase):
         self.assertEqual(anterior["patch"]["sha256"], fsx.sha(self.destino))
         self.assertEqual(list(self.destino.parent.iterdir()), [self.destino])
 
+    def test_un_error_posterior_a_la_escritura_del_registro_conserva_el_esp(self):
+        guardar = fsx.replace
+
+        def tardio(path, datos):
+            guardar(path, datos)
+            if path.name == authoring.LEDGER:
+                raise OSError("fallo posterior al cambio atómico")
+
+        with patch.object(fsx, "replace", side_effect=tardio):
+            informe = authoring.build(self.cfg, plan(cambio()))
+        self.assertTrue(informe["ok"], informe.get("errors"))
+        publication.recover(self.cfg)
+        self.assertEqual(
+            fsx.sha(self.destino), publication.ledger(self.cfg)["prueba.esp"]["sha256"]
+        )
+
     def test_un_fallo_de_registro_en_reemplazo_deja_la_version_anterior(self):
         anterior = authoring.build(self.cfg, plan(cambio()))
         guardar = fsx.replace

@@ -50,6 +50,10 @@ def settings(cfg: Config) -> dict[str, Any] | None:
         or not re.fullmatch("[0-9a-f]{32}", str(data.get("grant", "")))
     ):
         raise ValueError("Permiso de escritura inválido. Ejecutá 'bridge.py enable-ai' otra vez.")
+    output = Path(data["output"])
+    fsx.physical(output)
+    if not output.is_dir() or data.get("directory_id") != fsx.signature(output)[:2]:
+        return None  # Una carpeta nueva en la misma ruta necesita su propio permiso.
     return data
 
 
@@ -95,6 +99,24 @@ def _folder(cfg: Config, output: Path) -> None:
         )
 
 
+def _owned_folder(cfg: Config, output: Path) -> None:
+    """Mantener la carpeta autorizada dedicada a los plugins publicados aquí."""
+    known = ledger(cfg)
+    for p in output.iterdir():
+        if p.suffix.lower() not in (".esp", ".esm", ".esl"):
+            continue
+        entry = known.get(p.name.lower())
+        if (
+            not entry
+            or Path(entry.get("path", "")) != p
+            or not entry.get("sha256")
+            or digest(p) != entry["sha256"]
+        ):
+            raise ValueError(
+                f"La carpeta ya tiene plugins de otro origen o editados ({p.name}). Elegí una carpeta vacía."
+            )
+
+
 def enable(
     cfg: Config, output: Path, *, allow_replace: bool = False, approval: bool = False
 ) -> dict:
@@ -105,17 +127,14 @@ def enable(
     with locks.exclusive(cfg.root):
         _recover(cfg)
         with locks.exclusive(output):
-            for p in output.iterdir():
-                if p.suffix.lower() in (".esp", ".esm", ".esl") and not published(cfg, p):
-                    raise ValueError(
-                        f"La carpeta ya tiene plugins de otro origen o editados ({p.name}). Elegí una carpeta vacía."
-                    )
+            _owned_folder(cfg, output)
             fsx.replace(
                 cfg.root / SETTINGS,
                 {
                     "format": 2,
                     "output": str(output),
                     "grant": uuid4().hex,
+                    "directory_id": fsx.signature(output)[:2],
                     "replace": allow_replace,
                     "approval": approval,
                 },
@@ -210,6 +229,8 @@ def _recover(cfg: Config) -> None:
     if not _RUN.fullmatch(entry["run"]) or target.suffix.lower() != ".esp":
         raise ValueError("Registro de recuperación inválido")
     _folder(cfg, target.parent)
+    if entry.get("directory_id") != fsx.signature(target.parent)[:2]:
+        raise fsx.IntegrityChanged("La carpeta de publicación cambió de identidad")
     held = _held(target, entry["run"])
     with locks.exclusive(target.parent):
         entries = ledger(cfg)
@@ -258,6 +279,7 @@ def commit(
     held = _held(target, root.name)
     entry = {
         "path": str(target),
+        "directory_id": fsx.signature(target.parent)[:2],
         "sha256": sha256,
         "run": root.name,
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -285,6 +307,8 @@ def commit(
                 or (previous is not None and not permission["replace"])
             ):
                 raise ValueError("El permiso de publicación se revocó o cambió")
+            if permission is not None:
+                _owned_folder(cfg, target.parent)
             entries = ledger(cfg)
             if entries.get(name) != previous or digest(target) != (previous or {}).get("sha256"):
                 raise ValueError("El destino cambió o ya existe otra publicación con ese nombre")
@@ -299,6 +323,10 @@ def commit(
                 if digest(backup) != previous["sha256"]:
                     raise fsx.IntegrityChanged("El parche cambió durante el respaldo")
                 report["backup"] = str(backup)
+            if fsx.signature(target.parent)[:2] != entry["directory_id"] or (
+                permission is not None and settings(cfg) != permission
+            ):
+                raise fsx.IntegrityChanged("Cambió la carpeta o el permiso antes de publicar")
             fsx.replace(cfg.root / PENDING, {"entry": entry, "previous": previous})
             moved = installed = False
             try:
@@ -312,7 +340,15 @@ def commit(
                 if digest(target) != sha256:
                     raise fsx.IntegrityChanged("El archivo publicado cambió")
                 entries[name] = entry
-                fsx.replace(cfg.root / LEDGER, entries)
+                try:
+                    fsx.replace(cfg.root / LEDGER, entries)
+                except (OSError, ValueError, RuntimeError):
+                    # Si ya se hizo el cambio atómico, el parche queda publicado.
+                    if ledger(cfg).get(name) != entry:
+                        raise
+                    report.setdefault("warnings", []).append(
+                        "Registro confirmado tras un error al finalizar la escritura."
+                    )
             except (OSError, ValueError, RuntimeError):
                 # Un error al registrar no puede borrar una edición ajena.
                 if installed and digest(target) == sha256:
@@ -341,6 +377,7 @@ def refresh_grant(cfg: Config) -> dict | None:
         not isinstance(data, dict)
         or data.get("format") != 1
         or not isinstance(data.get("prune"), bool)
+        or not re.fullmatch("[0-9a-f]{32}", str(data.get("grant", "")))
     ):
         raise ValueError("Permiso de recaptura inválido")
     return data

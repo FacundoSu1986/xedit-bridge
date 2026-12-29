@@ -154,6 +154,14 @@ def _load(cfg: Config, preview_id: str) -> tuple[Path, dict, dict, str]:
         not report["ok"]
         or not report["preview"]
         or report["artifact_sha256"] != state["meta"]["artifact_sha256"]
+        or report["snapshot_id"] != state["meta"]["snapshot_id"]
+        or state["meta"]["approval_required"] != bool((state["grant"] or {}).get("approval"))
+        or state["meta"]["expected_target_sha256"] != (state["previous"] or {}).get("sha256")
+        or state["meta"]["replace"] != bool(state["previous"])
+        or any(
+            report.get("stages", {}).get(stage, {}).get("ok") is not True
+            for stage in ("inputs", "create", "verify", "native_check")
+        )
     ):
         raise Problem("PREVIEW_CHANGED", "Se requiere un ensayo verificado completo")
     return root, state, report, token
