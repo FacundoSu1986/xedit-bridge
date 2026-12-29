@@ -207,6 +207,7 @@ El informe completo queda en `.bridge/<instancia>/work/patches/<run>/report.json
 | `xedit_capabilities` | Identificar el motor, los permisos, el idioma y los límites de cada operación. |
 | `xedit_resolve` | Buscar por FormID o EditorID y separar coincidencias ambiguas. |
 | `xedit_schema` | Enumerar firmas, consultar opciones y distinguir definiciones documentadas de campos presentes. |
+| `xedit_batch_read` | Resolver hasta 32 consultas de lectura en una sola apertura del motor. |
 | `xedit_scan` | Recorrer el índice completo, con filtro opcional por celda, mundo o diálogo contenedor. |
 | `xedit_job` | Esperar el resultado de una operación larga. |
 | `xedit_plugins` | Orden de carga: posición, masters, marcas y cantidad de registros. |

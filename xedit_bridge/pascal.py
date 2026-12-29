@@ -1503,3 +1503,28 @@ def body_patch_verify(
       end;
     end;
     """
+
+
+def body_batch(tasks: list[tuple[str, str]]) -> str:
+    """Cada subconsulta usa un objeto propio. Solo se insertan plantillas ya compiladas."""
+    parts = [
+        """
+    batch := XB_R;
+    for i := 0 to FileCount - 1 do
+      batch.A['loaded_order'].Add(GetFileName(FileByIndex(i)));
+    """
+    ]
+    for index, (op, body) in enumerate(tasks):
+        parts.append(f"""
+    XB_Root := batch.A['results'].AddObject;
+    XB_R.B['ok'] := True;
+    XB_R.I['index'] := {index};
+    XB_R.S['op'] := {pliteral(op)};
+    try
+      {body}
+    except
+      on E: Exception do XB_Fail('read error: ' + E.Message);
+    end;
+    XB_Root := batch;
+    """)
+    return "\n".join(parts)

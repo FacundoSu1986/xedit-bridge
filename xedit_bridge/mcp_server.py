@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, overload
 from uuid import uuid4
 
-from . import __version__, authoring, publication, review, safety
+from . import __version__, authoring, batch, publication, review, safety
 from . import config as cfgmod
 from . import ops as ops_mod
 from .native import AUTHORITY
@@ -495,6 +495,46 @@ for _item in TOOLS:
         _item["description"] = (
             "Read a record with reusable field paths. Follow next_cursor when tree_truncated is true."
         )
+
+
+def _batch_variants() -> list[dict]:
+    variants = []
+    for op in batch.OPERATIONS:
+        source = next(t["inputSchema"] for t in TOOLS if t["name"] == "xedit_" + op)
+        fields = {
+            k: v
+            for k, v in source["properties"].items()
+            if k not in ("timeout", "profile", "snapshot_id", "cursor")
+        }
+        variants.append(
+            {
+                "type": "object",
+                "properties": {"op": {"type": "string", "const": op}, **fields},
+                "required": ["op", *source.get("required", [])],
+                "additionalProperties": False,
+            }
+        )
+    return variants
+
+
+TOOLS.append(
+    _tool(
+        "xedit_batch_read",
+        "Do 1–32 bounded reads in one engine launch on a single snapshot. "
+        "Each request has op (e.g. element, resolve, conflict, references) and the corresponding read arguments. "
+        "Inspect every result and failed_indexes. Continue paginated results with the individual tool.",
+        {
+            "requests": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": batch.MAX_CALLS,
+                "items": {"oneOf": _batch_variants()},
+            },
+            "snapshot_id": _SNAPSHOT,
+        },
+        ("requests",),
+    )
+)
 _SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in [*TOOLS, *WRITE_TOOLS, REFRESH_TOOL]}
 _NEEDS_PERMISSION = frozenset(tool["name"] for tool in WRITE_TOOLS)
 _IMMEDIATE = frozenset({"xedit_status", "xedit_capabilities", "xedit_job", "xedit_patch_details"})
@@ -737,6 +777,8 @@ def capabilities(cfg: cfgmod.Config) -> dict:
         "limits": {
             "timeout_s": cfg.max_timeout,
             "max_nodes": ops_mod.NODES_RANGE[1],
+            "batch_reads": batch.MAX_CALLS,
+            "batch_rows": batch.MAX_ROWS,
             "page_size": ops_mod.LIMIT_RANGE[1],
             "fields": ops_mod.MAX_FIELDS,
             "patch_records": authoring.MAX_RECORDS,
@@ -949,6 +991,14 @@ class Server:
                     progress=progress,
                 )
             )
+        if name == "xedit_batch_read":
+            requests = _list_arg(args, "requests")
+            result = ops.batch_read(requests, snapshot_id=text("snapshot_id"), timeout=timeout)
+            for request, row in zip(requests, result.data.get("results", []), strict=False):
+                _describe_page(
+                    "xedit_" + request["op"], {k: v for k, v in request.items() if k != "op"}, row
+                )
+            return reply(result, authoring.MAX_VALUE)
         profile = text("snapshot_id") or text("profile")
         offset = _int_arg(args, "offset", 0)
         if name == "xedit_resolve":

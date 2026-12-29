@@ -97,6 +97,7 @@ class Transporte(unittest.TestCase):
 
 class Servidor(unittest.TestCase):
     OPERACIONES = {
+        "xedit_batch_read": ("batch_read", {"requests": [{"op": "plugins"}]}),
         "xedit_resolve": ("resolve", {"ident": "Prueba.esp:000804"}),
         "xedit_scan": ("query", {}),
         "xedit_schema": ("schema", {}),

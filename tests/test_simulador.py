@@ -22,6 +22,9 @@ def programas():
     formid = ("12EB7", "formid", "Skyrim.esm")
     return {
         "selftest": pascal.body_selftest(),
+        "batch": pascal.body_batch(
+            [("plugins", pascal.body_plugins()), ("resolve", pascal.body_resolve(*formid))]
+        ),
         "plugins": pascal.body_plugins(),
         "load_order": pascal.body_load_order(),
         "contents": pascal.body_contents("Skyrim.esm"),

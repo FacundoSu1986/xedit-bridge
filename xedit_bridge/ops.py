@@ -551,6 +551,15 @@ class Ops:
         body = pascal.body_conflicts_scan(sig, target, limit, fields, real_only, offset)
         return self._paged(self._run(body, prof, timeout), offset)
 
+    def batch_read(
+        self, requests: list, snapshot_id: str | None = None, timeout: int | None = None
+    ) -> RunResult:
+        from . import admission, batch
+
+        prof = admission.snapshot_for(self.cfg, snapshot_id)
+        tasks = batch.compile_tasks(self, prof, requests)
+        return batch.run(self, prof, tasks, timeout)
+
     def snapshot(
         self,
         profile: str | None = None,

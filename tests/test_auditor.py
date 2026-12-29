@@ -121,6 +121,7 @@ HERRAMIENTAS_MCP = {
     "xedit_capabilities",
     "xedit_schema",
     "xedit_resolve",
+    "xedit_batch_read",
     "xedit_scan",
     "xedit_patch_preview",
     "xedit_patch_details",
