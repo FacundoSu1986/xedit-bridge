@@ -81,6 +81,18 @@ En una instalación ya preparada omití `setup` o usá `setup --refresh` tras ve
 
 `medir.py` compara el mismo lote de lectura en procesos independientes y en una sesión persistente. Admite `--snapshot`, `--lote` con un arreglo JSON de solicitudes y `--timeout`. Informa tiempo de apertura, p50 y p95 por lote, tiempo total y memoria máxima del proceso supervisado cuando esté disponible. El p95 con menos de 20 muestras equivale al máximo. Las cachés del sistema y el orden de ejecución afectan la medición.
 
+### Probar un cliente MCP con tu instalación
+
+Con la captura lista, podés comprobar el mismo punto de entrada por ``stdio`` que usaría la IA. Estos comandos de PowerShell crean un entorno de pruebas separado. El cliente usa el SDK oficial. El servidor sigue ejecutándose en modo aislado con la biblioteca estándar.
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r tests\requirements-sdk.txt
+.\.venv\Scripts\python.exe -B -m scripts.comprobar_mcp
+```
+
+El cliente usa ``run_mcp.py``, comprueba el catálogo y los permisos y hace un lote de lectura de plugins, identidad y conflicto de la espada de hierro. Espera trabajos y recompone respuestas largas. Podés indicar ``--config``, ``--snapshot``, ``--timeout`` y ``--ganador "Nombre.esp"``. El resultado incluye el daño efectivo, la versión del servidor y el estado de los permisos. El cliente no solicita una vista previa, recaptura ni publicación. Usá ``diagnostico.py`` para ensayar también la escritura privada.
+
 ## Criterios de aceptación en un perfil de prueba
 
 1. Contrastá en MO2 y SSEEdit el perfil, los masters, los plugins ligeros, las traducciones y los ganadores. Repetí con dos perfiles que inicialmente tengan los mismos archivos. Cambiá uno y actualizá esa copia.

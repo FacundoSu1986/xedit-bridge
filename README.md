@@ -222,6 +222,8 @@ El informe completo queda en `.bridge/<instancia>/work/patches/<run>/report.json
 
 ## Usarlo desde un cliente MCP
 
+[Probá la conexión con el cliente de diagnóstico](docs/PRUEBAS.md#probar-un-cliente-mcp-con-tu-instalación) para comprobar la captura y los permisos antes de delegar ediciones.
+
 `setup` crea dos ejemplos con las rutas de tu instalación: `mcp.example.json`, con el formato `mcpServers`, y `codex-mcp.example.toml`, que se activa con `enabled = true`. Para otro cliente stdio usá el mismo comando y los mismos argumentos.
 
 | Herramienta | Uso |

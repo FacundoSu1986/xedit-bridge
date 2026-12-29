@@ -17,6 +17,7 @@ from importlib.metadata import version
 from pathlib import Path
 from unittest.mock import patch
 
+from scripts import comprobar_mcp
 from tests.simulador.ejecutar import host
 from tests.simulador.modelo import Modelo
 from tests.simulador.puente import Simulacion
@@ -269,6 +270,16 @@ async def sesion(escritura):
         cap = await pedir("capabilities")
         assert cap["snapshot_id"]
         assert set(cap["tools"]) == set(tools)
+        prueba = await comprobar_mcp.comprobar(
+            client,
+            init.serverInfo.version,
+            set(tools),
+            snapshot=cap["snapshot_id"],
+            ganador="Armas.esp",
+        )
+        assert prueba["dano"] == 9 and prueba["publicacion_solicitada"] is False
+        assert prueba["permisos"]["create"] == escritura
+        out["prueba_cliente_local"] = {k: v for k, v in prueba.items() if k != "captura"}
         vista = await pedir("patch_preview", plan(cambio()))
         assert vista["publishable"] == escritura and "publish" not in vista["stages"]
         if not escritura:

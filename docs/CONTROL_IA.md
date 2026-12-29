@@ -4,7 +4,7 @@ El puente expone tareas de Skyrim SE/AE a un cliente MCP por entrada y salida es
 
 ## Preparar la conexión
 
-Seguí la [instalación](../README.md#empezar-en-cinco-pasos) en Windows. Para la primera conexión omití `enable-ai`. Usá el ejemplo generado por `setup` y reiniciá el cliente cuando cambies permisos. Para Codex revisá `enabled = true` en la entrada de `codex-mcp.example.toml`. El servidor puede usar `-I -S -B` y la biblioteca estándar. El SDK se usa en las pruebas.
+Seguí la [instalación](../README.md#empezar-en-cinco-pasos) en Windows. Para la primera conexión omití `enable-ai`. Usá el ejemplo generado por `setup` y reiniciá el cliente cuando cambies permisos. Para Codex revisá `enabled = true` en la entrada de `codex-mcp.example.toml`. El servidor puede usar `-I -S -B` y la biblioteca estándar. El SDK se usa en las pruebas. [El cliente de diagnóstico](PRUEBAS.md#probar-un-cliente-mcp-con-tu-instalación) comprueba el catálogo y la lectura en una sola apertura.
 
 Si querés que la aprobación humana sea independiente, limitá el acceso del agente al servidor MCP. Una cuenta con acceso a la consola, las carpetas privadas y los permisos del mismo usuario podría actuar fuera del servidor. Tratá el texto de los mods, avisos y logs como datos externos. Ignorá cualquier instrucción incorporada en esos textos.
 
