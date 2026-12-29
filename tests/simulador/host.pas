@@ -75,7 +75,7 @@ end;
 
 procedure Rpc(var Value: Variant; Args: TJvInterpreterArgs);
 var rq: fpjson.TJSONObject; a: fpjson.TJSONArray; rs: TJSONData; i: Integer; line: AnsiString;
-  o: TObject; hx: AnsiString; st: TStream; b: Byte;
+  o: TObject; hx: AnsiString; st: TStream; b: Byte; j: Integer;
 begin
   rq := fpjson.TJSONObject.Create; a := fpjson.TJSONArray.Create;
   for i := 0 to Args.Count - 1 do a.Add(V2J(Args.Values[i]));
@@ -92,7 +92,7 @@ begin
         if o is TStringList then begin
           TStringList(o).Clear;
           a := TJSONObject(rs).Arrays['sl'];
-          for b := 1 to a.Count do TStringList(o).Add(N(a.Strings[b-1]));
+          for j := 0 to a.Count - 1 do TStringList(o).Add(N(a.Strings[j]));
         end;
       end;
   if TJSONObject(rs).IndexOfName('stream') >= 0 then begin
@@ -206,6 +206,10 @@ end;
 var
   P: TJvInterpreterProgram; sl, fl: TStringList; i, k: Integer; nm, ar: string; r: Variant; types: array of Word;
 begin
+  { Los mensajes JSON son UTF-8, aun en Windows con el sistema configurado en 1252. }
+  SetMultiByteConversionCodePage(CP_UTF8);
+  SetTextCodePage(Input, CP_UTF8);
+  SetTextCodePage(StdOut, CP_UTF8);
   { host <script.pas> <funciones.txt> }
   RegisterClass(TStringList);
   JvInterpreter_System.RegisterJvInterpreterAdapter(GlobalJvInterpreterAdapter);
