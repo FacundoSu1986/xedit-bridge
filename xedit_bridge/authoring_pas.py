@@ -510,7 +510,7 @@ procedure XA_Inventory;
 var
   n: Integer;
   entry: TJsonObject;
-  el, recordItem: IInterface;
+  el, recordItem, prior: IInterface;
 begin
   for n := 0 to FileCount - 1 do
     XB_R.A['loaded_order'].Add(GetFileName(FileByIndex(n)));
@@ -529,9 +529,20 @@ begin
   for n := 0 to RecordCount(XA_U) - 1 do begin
     recordItem := RecordByIndex(XA_U, n);
     entry := XB_R.A['inventory'].AddObject;
+    XB_Identity(recordItem, entry);
     entry.S['sig'] := Signature(recordItem);
     entry.S['formid'] := IntToHex(GetLoadOrderFormID(recordItem), 8);
     entry.B['deleted'] := GetIsDeleted(recordItem);
+    if (Signature(recordItem) = 'CELL') or (Signature(recordItem) = 'WRLD') or
+       (Signature(recordItem) = 'DIAL') then begin
+      prior := XA_Winner(recordItem);
+      if Assigned(prior) then begin
+        entry.S['previous_winner'] := GetFileName(GetFile(prior));
+        entry.B['was_deleted'] := GetIsDeleted(prior);
+        XB_DumpAll(prior, entry.A['before'], 20000);
+        XB_DumpAll(recordItem, entry.A['after'], 20000);
+      end;
+    end;
   end;
 end;
 
@@ -539,19 +550,25 @@ procedure XA_Parents(r: IInterface; arr: TJsonArray);
 var
   g, parent: IInterface;
   depth: Integer;
+  last, hx: string;
 begin
+  last := '';
   g := GetContainer(r);
   depth := 0;
   while Assigned(g) and (depth < 16) do begin
     if Equals(g, GetFile(r)) then Exit;
     if Signature(g) = 'GRUP' then begin
       parent := ChildrenOf(g);
-      if Assigned(parent) then
-        arr.Add(IntToHex(GetLoadOrderFormID(parent), 8));
+      if Assigned(parent) then begin
+        hx := IntToHex(GetLoadOrderFormID(parent), 8);
+        if hx <> last then arr.Add(hx);
+        last := hx;
+      end;
     end;
     g := GetContainer(g);
     Inc(depth);
   end;
+  if Assigned(g) then XA_Fail('too many nested groups');
 end;
 
 procedure XA_Edit(rec: IInterface; ed, rep: TJsonObject);
@@ -656,6 +673,10 @@ begin
     if not Assigned(src) then
       Exit;
     previous := XA_Winner(src);
+    if (op = 'override') and GetIsDeleted(previous) then begin
+      XA_Fail('the winning version is deleted in ' + GetFileName(GetFile(previous)));
+      Exit;
+    end;
     if o.S['from'] <> '' then begin
       g := FileByName(o.S['from']);
       if Assigned(g) then

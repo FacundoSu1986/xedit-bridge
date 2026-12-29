@@ -580,9 +580,9 @@ class Ops:
         actual = {r["record_key"].casefold(): r["sig"] for r in records}
         lost = [r for r in records if r.get("wins") is not True or r.get("deleted")]
         planned = entry["records"]
-        valid = all(actual.get(k.casefold()) == sig for k, sig in planned.items()) and len(
-            actual
-        ) == len(records)
+        valid = actual == {k.casefold(): sig for k, sig in planned.items()} and len(actual) == len(
+            records
+        )
         matches = order == [n.lower() for n in prof.plugins]
         late = [
             n

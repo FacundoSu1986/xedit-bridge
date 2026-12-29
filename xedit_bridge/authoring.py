@@ -849,8 +849,8 @@ class _Build:
                 edited = changes(result["source_tree"], result["after"])
                 item["source_changes"] = edited
             item["changes"] = diff
-            if record["op"] == "override":
-                if not diff:
+            if record["op"] in {"override", "copy"}:
+                if not diff and record["op"] == "override":
                     self.warnings.append(f"{record['key']}: el registro queda igual que antes")
                 outside = [c["path"] for c in edited if not _planned(c["path"], record)]
                 if outside:
@@ -916,7 +916,7 @@ class _Build:
             if stored.get("wins") is not True:
                 problems.append(f"record {record['key']} is not the winning version")
                 continue
-            if set(stored.get("parents", [])) != set(result.get("source_parents", [])):
+            if stored.get("parents", []) != result.get("source_parents", []):
                 problems.append(f"record {record['key']}: container changed on disk")
             if stored.get("edid") != result.get("edid") or stored.get("sig") != result.get("sig"):
                 problems.append(f"record {record['key']}: signature or EditorID changed on disk")
@@ -941,24 +941,55 @@ class _Build:
                 "patch_record_count"
             ):
                 self.stop("invalid patch inventory or deleted records")
-            out = {r["formid"]: r["sig"] for r in records}
-            if len(out) != len(records):
+            out = {r["formid"]: (r["record_key"], r["sig"]) for r in records}
+            if len(out) != len(records) or len({key.casefold() for key, _ in out.values()}) != len(
+                records
+            ):
                 self.stop("duplicate records")
             return out
 
         actual = inventory(data)
+        expected = {
+            item["formid"]: (item.get("record_key") or item.get("record"), item["signature"])
+            for item in self.report["records"]
+        }
         if actual != inventory(created) or any(
-            actual.get(fid) != r.get("sig") for fid, r in read.items()
+            actual.get(fid) != pair for fid, pair in expected.items()
         ):
             problems.append("patch records differ from the verified inventory")
         parents = {p for rec in read.values() for p in rec.get("parents", [])}
         extra = set(actual) - set(formids)
-        if any(fid not in parents or actual[fid] not in {"WRLD", "CELL", "DIAL"} for fid in extra):
-            problems.append("unplanned records outside the required container chain")
+        containers = []
+        for row in data["inventory"]:
+            fid = row["formid"]
+            if fid not in extra:
+                continue
+            if fid not in parents or row["sig"] not in {"WRLD", "CELL", "DIAL"}:
+                problems.append("unplanned records outside the required container chain")
+                continue
+            if (
+                not row.get("previous_winner")
+                or row["previous_winner"] == name
+                or row.get("was_deleted") is not False
+                or not row.get("before")
+                or not row.get("after")
+                or _tree(row["before"]) != _tree(row["after"])
+            ):
+                problems.append(
+                    "implicit container differs from its previous winner: " + row["record_key"]
+                )
+            containers.append(
+                {
+                    "record_key": row["record_key"],
+                    "signature": row["sig"],
+                    "previous_winner": row.get("previous_winner"),
+                }
+            )
         if problems:
             self.stop(*problems)
         if extra:
             self.report["containers"] = sorted(extra)
+            self.report["container_records"] = containers
             self.warnings.append(f"El parche incluye {len(extra)} registro(s) contenedor(es).")
         _stage(self.report, "verify", True, records=len(results))
 
@@ -1022,6 +1053,7 @@ class _Build:
         sources = {
             str(r[k]) for r in results for k in ("source_file", "previous_winner") if r.get(k)
         }
+        sources.update(r["previous_winner"] for r in self.report.get("container_records", []))
         needed = sources | set(self.report["masters"])
         self.report["must_load_after"] = [n for n in base.plugins if n in needed]
         order = list(prof.load_order or [])
