@@ -52,12 +52,20 @@ def refresh(path: Path) -> dict:
             profile = admission.profile_for(current, target)
             with _exclusive(profile.data_path):
                 labgate.check_admitted(current, profile)
-        last = admission._snapshot_index(current)["last"]
+        index = admission._snapshot_index(current)
+        last = index["last"]
+        recapture = None
         if last is not None:
             # Las demás copias se vuelven a comprobar cada vez que se usan.
-            profile = admission.snapshot_for(current, last)
+            profile, origin_ok = admission._snapshot_and_origin(current, last)
             with _exclusive(profile.data_path):
                 labgate.check_admitted(current, profile)
+            if not origin_ok:
+                # En 1.6 se podía reutilizar la copia de A tras elegir B. Conservar los
+                # bytes y la evidencia, sin inventar el perfil que la persona quiere.
+                recapture = last
+                index["last"] = None
+                fsx.replace(current.root / "snapshots.json", index)
         if old.identity != current.identity:
             temp = old.root / f"refresh-{uuid.uuid4().hex}.tmp"
             with config.PendingFiles() as pending:
@@ -68,7 +76,13 @@ def refresh(path: Path) -> dict:
                         "La configuración cambió durante la actualización"
                     )
                 pending.publish(temp, path, replace=True)
-    return {"ok": True, "updated": old.identity != current.identity, "config": str(path)}
+    response = {"ok": True, "updated": old.identity != current.identity, "config": str(path)}
+    if recapture is not None:
+        response.update(
+            recapture_required=recapture,
+            warning="El perfil de la última captura es ambiguo. Repetí admit-snapshot con el perfil deseado.",
+        )
+    return response
 
 
 class CleanupError(RuntimeError):

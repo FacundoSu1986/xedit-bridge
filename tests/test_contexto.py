@@ -10,7 +10,7 @@ from tests.fixtures import Mo2Fixture, plugin
 from tests.simulador.ejecutar import host
 from tests.simulador.puente import perfil, simulado
 from tests.test_authoring import mundo
-from xedit_bridge import admission, labgate, locks, ops
+from xedit_bridge import admission, fsx, labgate, locks, maintenance, ops
 from xedit_bridge.config import Config
 
 
@@ -54,6 +54,45 @@ class Procedencia(unittest.TestCase):
         self.assertTrue(resultado.ok, resultado.errors)
         self.assertIn("Nuevo.esp", resultado.data["load_order"])
         self.assertEqual(admission.snapshot_info(self.cfg)["profile"], "B")
+
+    def test_migracion_separa_una_captura_16_con_doble_origen_sin_borrar_archivos(self):
+        mo2 = Mo2Fixture(self.root)
+        mo2.put_game("Mod.esp", plugin(["Skyrim.esm"]))
+        (mo2.base / "profiles" / "P" / "plugins.txt").write_text("*Mod.esp\n", encoding="utf-8")
+        sid = admission.admit_snapshot(mo2.base, "P", self.cfg, language="english")["snapshot_id"]
+        copia = admission.snapshot_for(self.cfg, sid)
+        archivo = self.cfg.root / "snapshots.json"
+        indice = fsx.read(archivo)
+        indice["snapshots"][sid]["profile"] = "B"
+        fsx.replace(archivo, indice)
+        with self.assertRaises(labgate.IntegrityChanged):
+            admission.recapture(self.cfg)
+        config = self.root / "config.json"
+        fsx.write(config, {"previa": True})
+        with patch("xedit_bridge.config._read_settings", return_value=self.cfg):
+            resultado = maintenance.refresh(config)
+        self.assertTrue(resultado["updated"])
+        self.assertEqual(resultado["recapture_required"], sid)
+        self.assertIsNone(self.cfg.status()["last_snapshot"])
+        self.assertTrue((copia.data_path / "Mod.esp").is_file())
+        self.assertFalse(ops.Ops(self.cfg).refresh_snapshot().ok)
+        nuevo = admission.admit_snapshot(mo2.base, "P", self.cfg, language="english")
+        self.assertNotEqual(sid, nuevo["snapshot_id"])
+
+    def test_el_ajuste_de_migracion_no_acepta_un_manifiesto_con_huella_alterada(self):
+        mo2 = Mo2Fixture(self.root)
+        mo2.put_game("Mod.esp", plugin(["Skyrim.esm"]))
+        (mo2.base / "profiles" / "P" / "plugins.txt").write_text("*Mod.esp\n", encoding="utf-8")
+        sid = admission.admit_snapshot(mo2.base, "P", self.cfg, language="english")["snapshot_id"]
+        config = self.root / "config.json"
+        fsx.write(config, {"previa": True})
+        fsx.replace(self.cfg.root / "snapshots" / sid / "manifest.json", {"otra": "captura"})
+        with (
+            patch("xedit_bridge.config._read_settings", return_value=self.cfg),
+            self.assertRaises(labgate.IntegrityChanged),
+        ):
+            maintenance.refresh(config)
+        self.assertEqual(fsx.read(config), {"previa": True})
 
     def test_cambiar_de_instancia_con_el_mismo_perfil_cambia_el_origen(self):
         for carpeta in ("uno", "dos"):

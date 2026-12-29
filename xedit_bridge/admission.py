@@ -762,7 +762,19 @@ def _snapshot_index(cfg):
 
 
 def snapshot_for(cfg: cfgmod.Config, snapshot_id: str | None = None) -> cfgmod.Profile:
-    """Load a snapshot as a Profile (target = last plugin in load order)."""
+    """Nunca seleccionar una captura de procedencia ambigua."""
+    profile, verified_origin = _snapshot_and_origin(cfg, snapshot_id)
+    if not verified_origin:
+        raise labgate.IntegrityChanged(
+            "Snapshot origin mismatch. Repeat admit-snapshot with the intended profile."
+        )
+    return profile
+
+
+def _snapshot_and_origin(
+    cfg: cfgmod.Config, snapshot_id: str | None
+) -> tuple[cfgmod.Profile, bool]:
+    """Al migrar se comprueban los archivos incluso si se debe retirar la selección previa."""
     index = _snapshot_index(cfg)
     requested = snapshot_id if snapshot_id is not None else index.get("last")
     if requested not in index["snapshots"]:
@@ -782,10 +794,11 @@ def snapshot_for(cfg: cfgmod.Config, snapshot_id: str | None = None) -> cfgmod.P
     ):
         raise ValueError("Invalid snapshot manifest")
     # Una captura antigua puede tener el índice de B y el manifiesto de A.
-    if any(k in pointer and pointer[k] != manifest.get(k) for k in ("profile", "instance")):
-        raise labgate.IntegrityChanged(
-            "Snapshot origin mismatch. Repeat admit-snapshot with the intended profile."
-        )
+    if manifest.get("snapshot_id") != requested:
+        raise labgate.IntegrityChanged("Snapshot ID mismatch")
+    origin_ok = all(
+        k not in pointer or pointer[k] == manifest.get(k) for k in ("profile", "instance", "source")
+    )
     names = [_plugin_name(n) for n in manifest["load_order"]]
     if not names or len(names) != len({n.lower() for n in names}):
         raise ValueError("Inconsistent snapshot load order")
@@ -809,7 +822,7 @@ def snapshot_for(cfg: cfgmod.Config, snapshot_id: str | None = None) -> cfgmod.P
         load_order=names,
         masters=masters_map,
         **_manifest_texts(manifest),
-    )
+    ), origin_ok
 
 
 def snapshot_info(cfg: cfgmod.Config, snapshot_id: str | None = None) -> dict:
@@ -1005,6 +1018,7 @@ def _publish_snapshot(
         manifest = root / "manifest.json"
         index["snapshots"][snapshot_id] = {
             "sha256": labgate.sha(manifest),
+            "source": source,
             "profile": profile_name,
             "instance": instance_name,
         }
