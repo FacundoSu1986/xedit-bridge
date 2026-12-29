@@ -75,6 +75,42 @@ def build_parser() -> argparse.ArgumentParser:
     _sub(sub, "status", "show configuration and environment")
     _sub(sub, "selftest", "run a trivial script and report the engine state")
     _sub(sub, "plugins", "list loaded plugins")
+    _sub(sub, "capabilities", "operaciones, límites y permisos efectivos de MCP")
+    resolver = _sub(sub, "resolve", "resolver identificador, versión y ganador")
+    resolver.add_argument("ident")
+    resolver.add_argument("--plugin")
+    schema = _sub(sub, "schema", "definiciones del motor y campos observados en un registro")
+    origen = schema.add_mutually_exclusive_group()
+    origen.add_argument("--signature")
+    origen.add_argument("--ident")
+    schema.add_argument("--plugin")
+    schema.add_argument("--path")
+    schema.add_argument("--max-children", type=int, default=200)
+    compare = _sub(sub, "compare", "comparar dos versiones o registros de la misma firma")
+    compare.add_argument("left")
+    compare.add_argument("right")
+    compare.add_argument("--left-plugin")
+    compare.add_argument("--right-plugin")
+    dep = _sub(sub, "dependencies", "dependencias de un plugin en ambas direcciones")
+    dep.add_argument("plugin")
+    diff = _sub(sub, "snapshot-diff", "comparar los manifiestos de dos capturas")
+    diff.add_argument("base")
+    active = _sub(
+        sub, "verify-patch", "verificar un parche publicado después de activarlo y recapturar"
+    )
+    active.add_argument("plugin")
+    batch = _sub(sub, "batch-read", "procesar un archivo JSON de lecturas en una sola sesión")
+    batch.add_argument("requests", type=Path)
+    for command in (compare, dep, diff, active, batch):
+        command.add_argument("--snapshot", help="ID de la captura, por defecto la última")
+    scan = _sub(sub, "scan", "buscar por índice incluidos los registros anidados")
+    scan.add_argument("signature", nargs="?", default="*")
+    scan.add_argument("--parent", help="Plugin.esp:FormID del registro padre")
+    scan.add_argument("--plugin")
+    scan.add_argument("--edid-like")
+    scan.add_argument("--name-like")
+    scan.add_argument("--limit", type=int, default=100)
+    scan.add_argument("--field", action="append", default=[])
 
     q = _sub(sub, "query", "list records of a signature")
     q.add_argument("signature")
@@ -103,6 +139,7 @@ def build_parser() -> argparse.ArgumentParser:
     rf.add_argument("ident", help="Plugin.esp:000804, FormID (hex) or EditorID")
     rf.add_argument("--plugin")
     rf.add_argument("--limit", type=int, default=100)
+    rf.add_argument("--direction", choices=("incoming", "outgoing"), default="incoming")
 
     c = _sub(sub, "check", "run native CheckForErrors on an admitted plugin")
     c.add_argument("--plugin")
@@ -114,6 +151,11 @@ def build_parser() -> argparse.ArgumentParser:
     cf.add_argument("--field", action="append", default=[], help="element path to compare")
     cf.add_argument("--max-nodes", type=int, default=400)
     cf.add_argument("--snapshot", help="snapshot id (default: last admission/snapshot)")
+
+    for command in (r, e, rf, cf, scan, schema):
+        command.add_argument(
+            "--offset", type=int, default=0, help="next_offset of the previous page"
+        )
 
     cs = _sub(sub, "conflicts", "list records of a signature that have overrides")
     cs.add_argument("signature", help="4-char record signature, e.g. WEAP")
@@ -194,6 +236,7 @@ def build_parser() -> argparse.ArgumentParser:
     pa = _sub(sub, "patch", "crear un parche nuevo a partir de un plan JSON")
     pa.add_argument("plan", type=Path, help="archivo JSON (ver docs/PARCHES.md)")
     pa.add_argument("--preview", action="store_true", help="verificar sin guardar el parche")
+    pa.add_argument("--snapshot", help="ID de la captura seleccionada")
     pa.add_argument("--replace", action="store_true", help="rehacer un parche creado acá")
     pa.add_argument("--output", type=Path, help="carpeta (por defecto, la de enable-ai)")
 
@@ -362,11 +405,67 @@ def _execute(args: argparse.Namespace) -> int:
         return 0
 
     ops = Ops(cfg)
+    if args.cmd == "capabilities":
+        from .mcp_server import capabilities
+
+        return _emit(RunResult(True, data=capabilities(cfg)), args.json)
+    if args.cmd == "resolve":
+        return _emit(ops.resolve(args.ident, args.plugin, args.profile, args.timeout), args.json)
+    if args.cmd == "schema":
+        return _emit(
+            ops.schema(
+                ident=args.ident,
+                signature=args.signature,
+                plugin=args.plugin,
+                path=args.path,
+                max_children=args.max_children,
+                profile=args.profile,
+                timeout=args.timeout,
+                offset=args.offset,
+            ),
+            args.json,
+        )
+    if args.cmd in {
+        "compare",
+        "dependencies",
+        "snapshot-diff",
+        "batch-read",
+        "verify-patch",
+        "patch",
+    }:
+        if args.profile and args.snapshot and args.snapshot != args.profile:
+            raise ValueError("--profile y --snapshot difieren")
+        args.snapshot = args.snapshot or args.profile
+    if args.cmd == "compare":
+        return _emit(
+            ops.compare(
+                {"ident": args.left, "plugin": args.left_plugin},
+                {"ident": args.right, "plugin": args.right_plugin},
+                args.snapshot,
+                args.timeout,
+            ),
+            args.json,
+        )
+    if args.cmd in ("dependencies", "snapshot-diff"):
+        from . import inspection
+
+        data = (
+            inspection.dependencies(cfg, args.plugin, args.snapshot)
+            if args.cmd == "dependencies"
+            else inspection.snapshot_diff(cfg, args.base, args.snapshot)
+        )
+        return _emit(RunResult(True, data=data), args.json)
+    if args.cmd == "batch-read":
+        requests = json.loads(args.requests.read_text(encoding="utf-8-sig"))
+        return _emit(ops.batch_read(requests, args.snapshot, args.timeout), args.json)
+    if args.cmd == "verify-patch":
+        return _emit(ops.verify_patch(args.plugin, args.snapshot, args.timeout), args.json)
     if args.cmd == "patch":
         plan = json.loads(args.plan.read_text(encoding="utf-8-sig"))
         patched = ops.patch(
             plan,
             preview=args.preview,
+            snapshot_id=args.snapshot,
             replace=args.replace,
             timeout=args.timeout,
             output=args.output.absolute() if args.output else None,
@@ -385,6 +484,7 @@ def _execute(args: argparse.Namespace) -> int:
                 path=args.path,
                 plugin=args.plugin,
                 max_children=args.max_children,
+                offset=args.offset,
                 profile=args.profile,
                 timeout=args.timeout,
             ),
@@ -394,6 +494,8 @@ def _execute(args: argparse.Namespace) -> int:
         return _emit(
             ops.references(
                 args.ident,
+                direction=args.direction,
+                offset=args.offset,
                 plugin=args.plugin,
                 limit=args.limit,
                 profile=args.profile,
@@ -409,11 +511,13 @@ def _execute(args: argparse.Namespace) -> int:
         return _emit(ops.selftest(args.profile, args.timeout), args.json)
     if args.cmd == "plugins":
         return _emit(ops.plugins(args.profile, args.timeout), args.json)
-    if args.cmd == "query":
+    if args.cmd in ("query", "scan"):
         fields = [(f, f) for f in args.field]
         return _emit(
             ops.query(
                 args.signature,
+                indexed=args.cmd == "scan",
+                parent=getattr(args, "parent", None),
                 plugin=args.plugin,
                 edid_contains=args.edid_like,
                 name_contains=args.name_like,
@@ -431,6 +535,7 @@ def _execute(args: argparse.Namespace) -> int:
                 args.ident,
                 plugin=args.plugin,
                 max_nodes=args.max_nodes,
+                offset=args.offset,
                 profile=args.profile,
                 timeout=args.timeout,
             ),
@@ -454,6 +559,7 @@ def _execute(args: argparse.Namespace) -> int:
                 plugin=args.plugin,
                 fields=fields,
                 max_nodes=args.max_nodes,
+                offset=args.offset,
                 profile=args.profile,
                 snapshot_id=args.snapshot,
                 timeout=args.timeout,
