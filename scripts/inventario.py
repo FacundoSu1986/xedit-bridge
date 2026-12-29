@@ -15,7 +15,8 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from tests.simulador.ejecutar import TABLA
+from tests.simulador import construir
+from tests.simulador.ejecutar import TABLA, expresiones
 from tests.test_simulador import extra_de, programas
 from xedit_bridge import pascal, schema
 
@@ -26,7 +27,9 @@ ADAPTADOR = "xEdit/JvI/xejviScriptAdapter.pas"
 HOST = "xEdit/JvI/xejviScriptHost.pas"
 AUXILIAR = "xEdit/JvI/xejviScriptAdapterMisc.pas"
 VENTANA = "xEdit/xeMainForm.dfm"
+TIPOS = "Core/wbInterface.pas"
 FUENTES = {
+    TIPOS: "d4fc435ff634cdbd30fc7f191e81c0c13974e0a08fb0dd29d134ad2bfe0feb7c",
     ADAPTADOR: "d715b47b4607c547654312c45c341042eb696a1226ddb5ed515b090ed95fb651",
     HOST: "8a159ad7a4a00bac0194998a5616d8f210165ceb5188ed7d22cb449247744b7d",
     AUXILIAR: "a291499831ef7c5385e526fd730e471bf791a3696294f2968b1e437f58cd7965",
@@ -42,7 +45,7 @@ def fuentes(raiz: Path) -> dict[str, list[str]]:
         datos = (raiz / nombre).read_bytes().replace(b"\r\n", b"\n")
         if hashlib.sha256(datos).hexdigest() != huella:
             raise ValueError(f"Versión distinta de xedit-4.1.5f en {nombre}")
-        textos[nombre] = datos.decode("utf-8-sig").splitlines()
+        textos[nombre] = datos.decode("cp1252" if nombre == TIPOS else "utf-8-sig").splitlines()
     return textos
 
 
@@ -52,13 +55,76 @@ def referencias() -> set[str]:
         pascal.render(cuerpo, "salida.json", "0" * 16, extra_de(nombre))
         for nombre, cuerpo in programas().items()
     ]
-    codigo = re.sub(
-        r"'(?:''|[^'])*'|//[^\n]*|\{[^}]*\}|\(\*[\s\S]*?\*\)", " ", "\n".join(unidades)
-    ).lower()
+    codigo = expresiones("\n".join(unidades)).lower()
     llamadas = set(re.findall(r"(?<![.\w])(\w+)\s*\(", codigo))
     nombres = set(re.findall(r"(?<![.\w])(\w+)\b", codigo))
     sin_args = {n.lower() for n, aridades in TABLA["funciones"].items() if 0 in aridades}
     return llamadas | (sin_args & nombres)
+
+
+def verificar_firmas(textos, tabla=TABLA, jvcl=None):
+    """Cotejar el registro del simulador con el adaptador y el host de la versión fijada."""
+    motores = "\n".join([*textos[ADAPTADOR], *textos[AUXILIAR]])
+    if jvcl is not None:
+        for unidad in ("JvInterpreter_System", "JvInterpreter_SysUtils"):
+            motores += "\n" + construir._git(
+                jvcl, "show", f"{construir.REVISION}:jvcl/run/{unidad}.pas"
+            ).decode("cp1252")
+    firmas = {}
+    for nombre, cantidad in re.findall(
+        r"^\s*AddFunction\((?:\w+|'[^']+'),\s*'(\w+)',\s*\w+,\s*(-?\d+)", motores, re.I | re.M
+    ):
+        if int(cantidad) >= 0:
+            firmas.setdefault(nombre.lower(), set()).add(int(cantidad))
+        elif nombre.lower() == "addmasterifmissing":
+            # El adaptador declara -1 y comprueba la sobrecarga en el cuerpo.
+            firmas[nombre.lower()] = {
+                int(n)
+                for n in re.findall(
+                    r"^\s*(\d+):\s*_File\.AddMasterIfMissing\(", motores, re.I | re.M
+                )
+            }
+    for nombre, un_arg, lista in re.findall(
+        r"SameText\(Identifier,\s*'(\w+)'\)(?:\s+and\s+|\s+then\s+begin\s+if\s+)"
+        r"\(Args\.Count\s*(?:=\s*(\d+)|in\s*\[([0-9,\s]+)\])",
+        "\n".join(textos[HOST]),
+        re.I,
+    ):
+        firmas.setdefault(nombre.lower(), set()).update(
+            int(n) for n in (un_arg or lista).split(",")
+        )
+    esperadas = dict(tabla["funciones"])
+    for nombre, n in tabla["nativas"].items():
+        if jvcl is not None or nombre.lower() in firmas:
+            esperadas[nombre] = [n]
+    for nombre, cantidades in esperadas.items():
+        if set(cantidades) != firmas.get(nombre.lower()):
+            raise ValueError(f"La cantidad de argumentos de {nombre} difiere del motor")
+
+    tipos = "\n".join(textos[TIPOS])
+    valores = {}
+    for enum in re.findall(
+        r"\b(?:TConflictAll|TConflictThis|TwbElementType|TwbDefType)\s*=\s*\(([^)]+)\)", tipos
+    ):
+        for indice, nombre in enumerate(enum.split(",")):
+            valores[nombre.strip().lower()] = indice
+    registrados = {
+        nombre.lower()
+        for nombre in re.findall(
+            r"^\s*AddConst\(cUnit,\s*'(\w+)',\s*ord\(\1\)\)",
+            motores,
+            re.M | re.I,
+        )
+    }
+    for extremo, limite in (("Low", -(2**31)), ("High", 2**31 - 1)):
+        nombre = extremo + "Integer"
+        if f"AddConst('SysUtils', '{nombre}', {extremo}(Integer))" in motores:
+            registrados.add(nombre.lower())
+            valores[nombre.lower()] = limite
+    for nombre, valor in tabla["constantes"].items():
+        if nombre.lower() not in registrados or valores.get(nombre.lower()) != valor:
+            raise ValueError(f"La constante {nombre} difiere del motor")
+    return len(esperadas), len(tabla["constantes"])
 
 
 def inventariar_api(textos, usados):
@@ -328,12 +394,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("raiz", type=Path)
     parser.add_argument("--check", action="store_true", help="comparar sin sobrescribir los CSV")
+    parser.add_argument(
+        "--jvcl",
+        type=Path,
+        help="Clon de JVCL de la compilación para cotejar también las funciones nativas",
+    )
     args = parser.parse_args()
     textos = fuentes(args.raiz)
     usados = referencias()
     api = inventariar_api(textos, usados)
     ventana = interfaz(textos)
     campos = verificar_campos(textos)
+    firmas, constantes = verificar_firmas(textos, jvcl=args.jvcl)
     auxiliares = {
         m[1].lower()
         for linea in textos[AUXILIAR]
@@ -346,6 +418,9 @@ def main():
             {
                 "commit": COMMIT,
                 "plantillas": len(programas()),
+                "jvcl": construir.REVISION if args.jvcl else None,
+                "funciones_con_argumentos_cotejados": firmas,
+                "constantes_cotejadas": constantes,
                 "identificadores": len(api),
                 "referencias_en_plantillas": sum(
                     r["referencia_en_plantillas"] == "sí" for r in api

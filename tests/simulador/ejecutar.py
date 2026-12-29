@@ -63,9 +63,20 @@ def ejecutar(codigo: str, motor: Motor, limite: float = 60) -> dict:
 PALABRAS = frozenset("and div else if in mod not or then until while".split())
 
 
+def expresiones(codigo: str) -> str:
+    """Conservar el lugar de cada literal sin interpretar comillas de comentarios."""
+    limpio = re.sub(
+        r"'(?:''|[^'])*'|\{[^}]*\}|//[^\n]*|\(\*[\s\S]*?\*\)",
+        lambda m: "''" if m[0].startswith("'") else " ",
+        codigo,
+    )
+    # Una declaración puede separar grupos con punto y coma. No es una llamada.
+    return re.sub(r"\b(?:function|procedure)\s+\w+\s*\([^)]*\)", " ", limpio, flags=re.I)
+
+
 def llamadas(codigo: str) -> list[tuple[str, int]]:
     """Llamadas ``Nombre(args)`` del script con su cantidad de argumentos (sin literales)."""
-    limpio = re.sub(r"\{[^}]*\}|//[^\n]*", " ", re.sub(r"'(?:[^']|'')*'", "''", codigo))
+    limpio = expresiones(codigo)
     halladas = []
     for m in re.finditer(r"(?<![.\w])([A-Za-z_]\w*)\s*\(", limpio):
         nivel, comas, i, vacio = 1, 0, m.end(), True

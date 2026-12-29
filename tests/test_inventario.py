@@ -28,6 +28,38 @@ class Inventario(unittest.TestCase):
         self.assertTrue({"assigntemplatebyindex", "recordbyindex", "childrenof"} <= usados)
         self.assertFalse({"executecaptureconsoleoutput", "removefilter", "jumpto"} & usados)
 
+    def test_cotejo_de_funciones_del_host_adaptador_y_enumeraciones(self):
+        datos = {
+            inventario.ADAPTADOR: [
+                "AddFunction(cUnit, 'Consultar', Leer, 2, [varEmpty, varEmpty], varEmpty);",
+                "AddConst(cUnit, 'etEjemplo', ord(etEjemplo));",
+            ],
+            inventario.HOST: [
+                "if SameText(Identifier, 'ConOpciones') and (Args.Count in [3, 4]) then begin",
+                "else if SameText(Identifier, 'PorIndice') then begin",
+                "  if (Args.Count = 1) and VarIsNumeric(Args.Values[0]) then begin",
+            ],
+            inventario.AUXILIAR: [],
+            inventario.TIPOS: ["TwbElementType = (etFile, etEjemplo);"],
+        }
+        tabla = {
+            "funciones": {"Consultar": [2], "ConOpciones": [3, 4], "PorIndice": [1]},
+            "nativas": {},
+            "constantes": {"etEjemplo": 1},
+        }
+        self.assertEqual(inventario.verificar_firmas(datos, tabla), (3, 1))
+        for grupo, nombre, nuevo in (
+            ("funciones", "Consultar", [1]),
+            ("funciones", "ConOpciones", [2, 3]),
+            ("funciones", "PorIndice", [2]),
+            ("funciones", "Desconocida", [1]),
+            ("constantes", "etEjemplo", 2),
+        ):
+            with self.subTest(nombre=nombre), self.assertRaisesRegex(ValueError, nombre):
+                inventario.verificar_firmas(
+                    datos, {**tabla, grupo: {**tabla[grupo], nombre: nuevo}}
+                )
+
     def test_ventana_principal_sin_herramientas_inventadas(self):
         filas = leer("INTERFAZ-xEdit.csv")
         self.assertEqual(len(filas), 161)

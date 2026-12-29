@@ -362,6 +362,8 @@
   "Length": 1,
   "StrToInt64": 1,
   "Dec": 1,
-  "Chr": 1
+  "Chr": 1,
+  "FileExists": 1,
+  "Trunc": 1
  }
 }

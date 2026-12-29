@@ -56,12 +56,13 @@ Cada fila identifica una prueba de referencia. Hay pruebas adicionales para vari
 
 ## Reproducir el inventario
 
-Usá una copia de las fuentes de [TES5Edit 4.1.5f](https://github.com/TES5Edit/TES5Edit/tree/f5c00f3fa3ee39511185515802647246c807f759). El comando verifica las huellas de las seis unidades de origen y los CSV existentes. Omití `--check` para regenerar los mapas durante el desarrollo.
+Usá una copia de las fuentes de [TES5Edit 4.1.5f](https://github.com/TES5Edit/TES5Edit/tree/f5c00f3fa3ee39511185515802647246c807f759). El comando verifica las huellas de los siete archivos de origen y los CSV existentes. Omití `--check` para regenerar los mapas durante el desarrollo.
 
 ```bash
-python -B -m scripts.inventario /ruta/a/TES5Edit --check
+python -B -m scripts.inventario /ruta/a/TES5Edit --check --jvcl /tmp/xedit-sim/jvcl
 ```
 
+- ``--jvcl`` apunta al clon de la compilación. Con esta opción se cotejan las cantidades de argumentos de las 125 funciones registradas en el simulador con las declaraciones de xEdit y JVCL. También se contrastan 14 constantes con las enumeraciones del motor y los límites del tipo ``Integer``. Si omitís el clon se comprueban las 115 funciones para las que se dispone de registro en xEdit. Esto comprueba las formas de las llamadas. El comportamiento real de los adaptadores requiere SSEEdit.
 - [COBERTURA-xEdit.csv](COBERTURA-xEdit.csv) reúne 290 identificadores distintos registrados por `xejviScriptAdapter.pas` o reconocidos por `xejviScriptHost.pas`. Se buscan referencias léxicas en 27 programas renderizados, incluidas funciones compartidas. Las 67 funciones auxiliares del adaptador Misc se cuentan aparte. Una referencia estática no demuestra que esa función se invoque en cada sesión ni que tenga una herramienta individual.
 - [INTERFAZ-xEdit.csv](INTERFAZ-xEdit.csv) enumera 161 enlaces `OnClick` definidos en `xeMainForm.dfm`, asociados a 114 manejadores distintos. `datos` indica una tarea equivalente sobre datos. `parcial` identifica un subconjunto. `interfaz`, `manual` y `excluido` quedan fuera del control directo. Faltan los menús dinámicos, otros formularios y eventos distintos de `OnClick`. El puente no maneja con clics una ventana abierta por la persona.
 - El script coteja la etiqueta y línea de origen de 141 campos documentados de 18 firmas. Los límites de esos campos se interpretan en `schema.py` y se prueban por separado. Otros registros pueden inspeccionarse mediante el motor aunque falten restricciones documentadas.

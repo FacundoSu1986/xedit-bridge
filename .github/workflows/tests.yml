@@ -141,5 +141,15 @@ jobs:
           sparse-checkout: |
             Core
             xEdit
-      - name: Cotejar plantillas, campos y mandos con SSEEdit 4.1.5f
-        run: python -B -m scripts.inventario fuentes-xedit --check
+      - uses: actions/checkout@v4
+        with:
+          repository: ElminsterAU/jvcl
+          ref: 16808338a8a8b8d2c07eefe088fe251679486a89
+          path: fuentes-jvcl
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /jvcl/run/JvInterpreter_System.pas
+            /jvcl/run/JvInterpreter_SysUtils.pas
+      - name: Cotejar plantillas, campos, constantes y llamadas con SSEEdit 4.1.5f
+        run: python -B -m scripts.inventario fuentes-xedit --check --jvcl fuentes-jvcl

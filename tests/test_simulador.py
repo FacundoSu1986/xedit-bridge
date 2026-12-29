@@ -72,6 +72,22 @@ def extra_de(nombre):
 class Estatico(unittest.TestCase):
     """El intérprete no avisa de una función inexistente hasta que la ejecuta."""
 
+    def test_los_apostrofos_del_comentario_no_ocultan_llamadas(self):
+        codigo = """
+        function MiFuncion(x: Integer; var y: String): Boolean;
+        { aFile's own record or a master }
+        begin
+          t := FileByIndex(0);
+          Comprobar(Enlace(t, 'valor, con '' y { }'), Otro(x), ['texto', '()']);
+          (* Borrar(x) ' *)
+          // skipped quotation '
+          Result := MiFuncion(1, y);
+        end;"""
+        self.assertEqual(
+            llamadas(codigo),
+            [("FileByIndex", 1), ("Comprobar", 3), ("Enlace", 2), ("Otro", 1), ("MiFuncion", 2)],
+        )
+
     def test_cada_llamada_existe_y_recibe_la_cantidad_correcta_de_argumentos(self):
         for nombre, cuerpo in programas().items():
             codigo = pascal.render(cuerpo, "salida.json", "0" * 16, extra_de(nombre))
