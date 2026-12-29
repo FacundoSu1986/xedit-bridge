@@ -4,6 +4,7 @@ import os
 import re
 import stat
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -226,15 +227,33 @@ def _drop_snapshots(cfg: config.Config, keep: int, apply: bool, report: dict) ->
     """Conservar los ``keep`` snapshots más recientes; el último siempre queda."""
     index = admission._snapshot_index(cfg)
     folders = _folders(cfg.root / "snapshots")
+    if not folders:
+        return
+    if not index.get("last"):
+        raise ValueError("Falta una captura activa. Repetí admit-snapshot antes de limpiar.")
+    admission.snapshot_for(cfg, index["last"])
     known = [folder.name for folder in folders if folder.name in index["snapshots"]]
     kept = [index["last"], *(name for name in known if name != index["last"])][: max(keep, 1)]
-    old = [folder for folder in folders if folder.name not in kept]
-    if apply and any(name not in kept for name in index["snapshots"]):
-        # Primero el índice: si el borrado se corta, no queda una entrada que apunte a nada.
-        index["snapshots"] = {k: v for k, v in index["snapshots"].items() if k in kept}
-        fsx.replace(cfg.root / "snapshots.json", index)
-    for folder in old:
-        _attempt(cfg, folder, lambda f=folder: _remove(cfg, f, apply), report)
+
+    def remove(folder: Path) -> int:
+        with _exclusive(folder / "Data"):
+            files, dirs = _validate_copy(cfg, folder)
+            if folder.name in index["snapshots"]:
+                pointer = index["snapshots"][folder.name]
+                if labgate.sha(folder / "manifest.json") != pointer["sha256"]:
+                    raise labgate.IntegrityChanged("El manifiesto de la captura cambió")
+                # Desvincular únicamente una vez que se pueda retirar esta copia.
+                # Si la eliminación se interrumpe, el manifiesto permite retomarla.
+                if apply:
+                    updated = dict(index["snapshots"])
+                    del updated[folder.name]
+                    fsx.replace(cfg.root / "snapshots.json", {**index, "snapshots": updated})
+                    index["snapshots"] = updated
+            return _clear(folder, files, dirs, apply)
+
+    for folder in folders:
+        if folder.name not in kept:
+            _attempt(cfg, folder, lambda f=folder: remove(f), report)
 
 
 def _attempt(cfg: config.Config, folder: Path, action, report: dict) -> None:
@@ -247,10 +266,14 @@ def _attempt(cfg: config.Config, folder: Path, action, report: dict) -> None:
         report["skipped"].append({"path": relative, "reason": str(exc)})
 
 
-def prune_snapshots(cfg: config.Config, keep: int = 2) -> list[str]:
+def prune_snapshots(
+    cfg: config.Config, keep: int = 2, *, validate: Callable[[], None] | None = None
+) -> list[str]:
     """Retirar snapshots viejos después de una captura nueva. Cada uno ocupa varios GB."""
     report: dict = {"candidates": [], "skipped": [], "errors": []}
     with _exclusive(cfg.root):
+        if validate is not None:
+            validate()
         _drop_snapshots(cfg, keep, True, report)
     return [Path(item["path"]).name for item in report["candidates"]]
 

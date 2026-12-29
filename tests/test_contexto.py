@@ -10,7 +10,7 @@ from tests.fixtures import Mo2Fixture, plugin
 from tests.simulador.ejecutar import host
 from tests.simulador.puente import perfil, simulado
 from tests.test_authoring import mundo
-from xedit_bridge import admission, fsx, labgate, locks, maintenance, ops
+from xedit_bridge import admission, fsx, labgate, locks, maintenance, ops, publication
 from xedit_bridge.config import Config
 
 
@@ -54,6 +54,68 @@ class Procedencia(unittest.TestCase):
         self.assertTrue(resultado.ok, resultado.errors)
         self.assertIn("Nuevo.esp", resultado.data["load_order"])
         self.assertEqual(admission.snapshot_info(self.cfg)["profile"], "B")
+
+    def test_revocar_al_admitir_no_activa_otra_captura(self):
+        mo2 = Mo2Fixture(self.root)
+        mo2.put_game("Mod.esp", plugin(["Skyrim.esm"]))
+        (mo2.base / "profiles" / "P" / "plugins.txt").write_text("*Mod.esp\n", encoding="utf-8")
+        sid = admission.admit_snapshot(mo2.base, "P", self.cfg)["snapshot_id"]
+        mo2.put_game("Mod.esp", plugin(["Skyrim.esm"], seed=45))
+        publication.allow_refresh(self.cfg, True, prune=True)
+        permiso = publication.refresh_grant(self.cfg)
+        leer = admission.read_instance
+
+        def cambio(origen):
+            publication.allow_refresh(self.cfg, False)
+            return leer(origen)
+
+        with patch.object(admission, "read_instance", cambio):
+            respuesta = ops.Ops(self.cfg).refresh_snapshot(grant=permiso)
+        self.assertFalse(respuesta.ok)
+        self.assertEqual(admission.snapshot_for(self.cfg).snapshot_id, sid)
+        self.assertEqual(list(admission._snapshot_index(self.cfg)["snapshots"]), [sid])
+
+    def test_recaptura_no_pisa_otra_seleccion_ni_la_poda(self):
+        mo2 = Mo2Fixture(self.root)
+        mo2.put_game("Mod.esp", plugin(["Skyrim.esm"]))
+        a = mo2.base / "profiles" / "P"
+        (a / "plugins.txt").write_text("*Mod.esp\n", encoding="utf-8")
+        shutil.copytree(a, a.with_name("B"))
+        admission.admit_snapshot(mo2.base, "P", self.cfg)
+        leer = admission.read_instance
+
+        def cambio(origen):
+            with patch.object(admission, "read_instance", leer):
+                admission.admit_snapshot(mo2.base, "B", self.cfg)
+            return leer(origen)
+
+        with patch.object(admission, "read_instance", cambio):
+            resultado = ops.Ops(self.cfg).refresh_snapshot(keep=1)
+        self.assertFalse(resultado.ok)
+        self.assertEqual(admission.snapshot_info(self.cfg)["profile"], "B")
+        self.assertEqual(len(admission._snapshot_index(self.cfg)["snapshots"]), 2)
+
+    def test_revocar_entre_recaptura_y_poda_conserva_el_historial(self):
+        mo2 = Mo2Fixture(self.root)
+        mo2.put_game("Mod.esp", plugin(["Skyrim.esm"]))
+        (mo2.base / "profiles" / "P" / "plugins.txt").write_text("*Mod.esp\n", encoding="utf-8")
+        sid = admission.admit_snapshot(mo2.base, "P", self.cfg)["snapshot_id"]
+        mo2.put_game("Mod.esp", plugin(["Skyrim.esm"], seed=11))
+        publication.allow_refresh(self.cfg, True, prune=True)
+        permiso = publication.refresh_grant(self.cfg)
+        limpiar = maintenance.prune_snapshots
+
+        def revocar(*args, **kwargs):
+            publication.allow_refresh(self.cfg, False)
+            return limpiar(*args, **kwargs)
+
+        with patch.object(maintenance, "prune_snapshots", revocar):
+            resultado = ops.Ops(self.cfg).refresh_snapshot(keep=1, grant=permiso)
+        self.assertTrue(resultado.ok, resultado.errors)
+        self.assertTrue(resultado.data["warnings"])
+        self.assertEqual(resultado.data["removed_snapshots"], [])
+        self.assertNotEqual(resultado.data["snapshot_id"], sid)
+        self.assertTrue(admission.snapshot_for(self.cfg, sid).data_path.is_dir())
 
     def test_migracion_separa_una_captura_16_con_doble_origen_sin_borrar_archivos(self):
         mo2 = Mo2Fixture(self.root)

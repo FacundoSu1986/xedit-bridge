@@ -8,6 +8,7 @@ import re
 import stat
 import struct
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -864,6 +865,7 @@ def admit_snapshot(
     *,
     data_dir: Path | None = None,
     language: str | None = None,
+    _guard: Callable[[], None] | None = None,
 ) -> dict:
     """Publish a coherent copy of the *whole* effective load order.
 
@@ -899,10 +901,12 @@ def admit_snapshot(
     if not mutex.acquire(locks.ADMISSION_TIMEOUT):
         raise RuntimeError("Another admission is in progress")
     try:
+        if _guard is not None:
+            _guard()
         inputs = {n: table[n.lower()][1] for n in load_order}
         texts = _texts(folders, inputs, language, inis)
         result = _publish_snapshot(
-            cfg, table, load_order, instance_name, profile_name, source, texts
+            cfg, table, load_order, instance_name, profile_name, source, texts, _guard
         )
     finally:
         mutex.release()
@@ -917,7 +921,7 @@ def admit_snapshot(
     return result
 
 
-def recapture(cfg: cfgmod.Config) -> dict:
+def recapture(cfg: cfgmod.Config, *, validate: Callable[[], None] | None = None) -> dict:
     """Repetir el último snapshot desde el mismo origen que eligió la persona."""
     current = snapshot_for(cfg)
     manifest = labgate.read(current.data_path.parent / "manifest.json")
@@ -926,13 +930,33 @@ def recapture(cfg: cfgmod.Config) -> dict:
         raise ValueError(
             "El último snapshot no registró su origen. Repetí 'bridge.py admit-snapshot' una vez."
         )
+
+    def guard() -> None:
+        # Se ejecuta dentro del mutex de la instalación al entrar y antes del
+        # cambio atómico. No sustituir una selección más reciente de la persona.
+        if _snapshot_index(cfg)["last"] != current.snapshot_id:
+            raise labgate.IntegrityChanged("Cambió la captura seleccionada durante la recaptura")
+        if validate is not None:
+            validate()
+
     if source == "data":
-        return admit_snapshot(None, None, cfg, data_dir=Path(origin), language=current.language)
-    return admit_snapshot(Path(origin), manifest.get("profile"), cfg, language=current.language)
+        return admit_snapshot(
+            None, None, cfg, data_dir=Path(origin), language=current.language, _guard=guard
+        )
+    return admit_snapshot(
+        Path(origin), manifest.get("profile"), cfg, language=current.language, _guard=guard
+    )
 
 
 def _publish_snapshot(
-    cfg, table, load_order, instance_name, profile_name, source, texts
+    cfg,
+    table,
+    load_order,
+    instance_name,
+    profile_name,
+    source,
+    texts,
+    guard: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     names = [_plugin_name(n) for n in load_order]
     inputs = {n: table[n.lower()][1] for n in names}
@@ -1025,6 +1049,8 @@ def _publish_snapshot(
         index["last"] = snapshot_id
         temp = cfg.root / f"snapshots-{uuid.uuid4().hex}.tmp"
         pending.write_json(temp, index)
+        if guard is not None:
+            guard()
         pending.publish(temp, cfg.root / "snapshots.json", replace=True)
     return {
         "ok": True,

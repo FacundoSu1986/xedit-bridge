@@ -731,20 +731,30 @@ class Ops:
         """Repeat the last capture so new queries see the current mods."""
         from . import admission, maintenance, publication
 
-        try:
+        def validate() -> None:
             if grant is not None and publication.refresh_grant(self.cfg) != grant:
                 raise ValueError("Permiso de recaptura revocado")
-            data = admission.recapture(self.cfg)
-            if grant is not None and publication.refresh_grant(self.cfg) != grant:
-                keep = None
-                data["warning"] = (
-                    "Permiso revocado durante la captura. Se conservaron todas las copias."
-                )
-            data["removed_snapshots"] = (
-                maintenance.prune_snapshots(self.cfg, keep) if keep is not None else []
-            )
+
+        def validate_prune() -> None:
+            validate()
+            if grant is not None and not grant["prune"]:
+                raise ValueError("Permiso para retirar capturas no concedido")
+            if admission._snapshot_index(self.cfg)["last"] != data["snapshot_id"]:
+                raise ValueError("Cambió la captura elegida")
+
+        try:
+            validate()
+            data = admission.recapture(self.cfg, validate=validate)
         except (ValueError, OSError, RuntimeError) as exc:
             return RunResult(ok=False, error=str(exc))
+        data["removed_snapshots"] = []
+        if keep is not None:
+            try:
+                data["removed_snapshots"] = maintenance.prune_snapshots(
+                    self.cfg, keep, validate=validate_prune
+                )
+            except (ValueError, OSError, RuntimeError) as exc:
+                data["warnings"].append(f"Captura guardada. Limpieza pendiente. {exc}")
         return RunResult(ok=True, data=data)
 
     # -- Fase 3: propuestas de decisiones (metadata local, sin escritura) ---
