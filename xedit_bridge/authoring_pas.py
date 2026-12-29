@@ -166,7 +166,13 @@ var
   s: string;
 begin
   if ref.B['null'] then begin
+    if (not CanContainFormIDs(el)) or (ElementCount(el) > 0) then begin
+      XA_Fail('null is only valid for a record reference');
+      Exit;
+    end;
     SetEditValue(el, '00000000');
+    if Assigned(LinksTo(el)) or (GetNativeValue(el) <> 0) or (Check(el) <> '') then
+      XA_Fail('this field does not accept a null reference');
     rep.S['after'] := GetEditValue(el);
     Exit;
   end;
@@ -241,6 +247,7 @@ begin
     Exit;
   end;
   opts := EnumValues(el);
+  rep.S['type'] := DefTypeAsText(el);
   if opts <> '' then
     if (XA_LineIndex(opts, v) < 0) and not XA_IsNumber(v) then begin
       XA_Fail('invalid option "' + v + '". Options: ' + XA_OneLine(opts));
@@ -251,6 +258,14 @@ begin
     Exit;
   end;
   SetEditValue(el, v);
+  if opts <> '' then begin
+    rep.B['enum'] := True;
+    if XA_IsNumber(v) then begin
+      rep.S['native'] := IntToStr(GetNativeValue(el));
+      if XA_LineIndex(opts, GetEditValue(el)) < 0 then
+        XA_Fail('numeric enum value is not a valid option');
+    end;
+  end;
   rep.S['after'] := GetEditValue(el);
   s := Check(el);
   if s <> '' then
@@ -319,6 +334,7 @@ end;
 
 procedure XA_Set(el: IInterface; ed, rep: TJsonObject);
 begin
+  rep.S['path'] := ed.S['path'];
   if ed.Contains('ref') then
     XA_SetRef(el, ed.O['ref'], rep)
   else
@@ -450,6 +466,55 @@ begin
   end;
 end;
 
+{ Control independiente en las dos sesiones. No basta con contar registros. }
+procedure XA_Inventory;
+var
+  n: Integer;
+  entry: TJsonObject;
+  el, recordItem: IInterface;
+begin
+  for n := 0 to FileCount - 1 do
+    XB_R.A['loaded_order'].Add(GetFileName(FileByIndex(n)));
+  for n := 0 to MasterCount(XA_U) - 1 do
+    XB_R.A['patch_masters'].Add(GetFileName(MasterByIndex(XA_U, n)));
+  XB_R.B['light'] := GetIsESL(XA_U);
+  XB_R.B['esm'] := GetIsESM(XA_U);
+  el := ElementByIndex(XA_U, 0);
+  XB_R.S['author'] := GetElementEditValues(el, 'CNAM - Author');
+  XB_R.S['description'] := GetElementEditValues(el, 'SNAM - Description');
+  XB_R.I['patch_record_count'] := RecordCount(XA_U);
+  if RecordCount(XA_U) > 2000 then begin
+    XA_Fail('unexpected number of records');
+    Exit;
+  end;
+  for n := 0 to RecordCount(XA_U) - 1 do begin
+    recordItem := RecordByIndex(XA_U, n);
+    entry := XB_R.A['inventory'].AddObject;
+    entry.S['sig'] := Signature(recordItem);
+    entry.S['formid'] := IntToHex(GetLoadOrderFormID(recordItem), 8);
+    entry.B['deleted'] := GetIsDeleted(recordItem);
+  end;
+end;
+
+procedure XA_Parents(r: IInterface; arr: TJsonArray);
+var
+  g, parent: IInterface;
+  depth: Integer;
+begin
+  g := GetContainer(r);
+  depth := 0;
+  while Assigned(g) and (depth < 16) do begin
+    if Equals(g, XA_U) then Exit;
+    if Signature(g) = 'GRUP' then begin
+      parent := ChildrenOf(g);
+      if Assigned(parent) then
+        arr.Add(IntToHex(GetLoadOrderFormID(parent), 8));
+    end;
+    g := GetContainer(g);
+    Inc(depth);
+  end;
+end;
+
 procedure XA_Edit(rec: IInterface; ed, rep: TJsonObject);
 var
   el: IInterface;
@@ -462,6 +527,7 @@ begin
     rep.S['before'] := GetElementEditValues(rec, ed.S['path']);
     el := XA_Resolve(rec, ed.A['segs'], True);
     if Assigned(el) then begin
+      rep.S['resolved'] := Path(el);
       if a = 'set' then
         XA_Set(el, ed, rep)
       else
@@ -477,27 +543,37 @@ begin
 end;
 
 { Errores que el registro ya tenia: el parche los hereda, no los causa. }
-procedure XA_Errors(e: IInterface; arr: TJsonArray);
+procedure XA_Errors(e: IInterface; const rel: string; arr: TJsonArray);
 var
   i: Integer;
-  s: string;
+  msg, sub: string;
+  finding: TJsonObject;
+  child: IInterface;
 begin
-  s := '';
-  try
-    s := Check(e);
-  except
-    s := '';
+  msg := Check(e);
+  if msg <> '' then begin
+    if arr.Count >= 500 then begin
+      XA_Fail('too many diagnostics to compare');
+      Exit;
+    end;
+    finding := arr.AddObject;
+    finding.S['path'] := Path(e);
+    finding.S['relative'] := rel;
+    finding.S['description'] := msg;
+    finding.S['value'] := GetEditValue(e);
   end;
-  if (s <> '') and (arr.Count < 200) then
-    arr.Add(s);
-  for i := 0 to ElementCount(e) - 1 do
-    XA_Errors(ElementByIndex(e, i), arr);
+  for i := 0 to ElementCount(e) - 1 do begin
+    child := ElementByIndex(e, i);
+    sub := XB_Seg(e, child, i, XB_IsList(e));
+    if rel <> '' then sub := rel + '\' + sub;
+    XA_Errors(child, sub, arr);
+  end;
 end;
 
 { Crea el registro en el parche y anota su version de partida. }
 procedure XA_Create(o, rep: TJsonObject; maxn: Integer);
 var
-  src, c, g: IInterface;
+  src, c, g, previous: IInterface;
   op, k, hx: string;
   i: Integer;
 begin
@@ -528,6 +604,7 @@ begin
     src := XA_Find(o.O['ident']);
     if not Assigned(src) then
       Exit;
+    previous := XA_Winner(src);
     if o.S['from'] <> '' then begin
       g := FileByName(o.S['from']);
       if Assigned(g) then
@@ -539,7 +616,7 @@ begin
         Exit;
       end;
     end else
-      src := XA_Winner(src);
+      src := previous;
     rep.S['source_file'] := GetFileName(GetFile(src));
     rep.S['source_formid'] := IntToHex(GetLoadOrderFormID(src), 8);
     if GetIsDeleted(src) then begin
@@ -551,8 +628,17 @@ begin
         XA_Fail('this record appears twice in the plan');
         Exit;
       end;
-    XB_DumpAll(src, rep.A['before'], maxn);
-    XA_Errors(src, rep.A['inherited_errors']);
+    if op = 'override' then begin
+      XB_Identity(previous, rep);
+      rep.S['previous_winner'] := GetFileName(GetFile(previous));
+      rep.S['original_edid'] := EditorID(previous);
+      rep.S['original_sig'] := Signature(previous);
+      XB_DumpAll(previous, rep.A['before'], maxn);
+      if rep.S['source_file'] <> rep.S['previous_winner'] then
+        XB_DumpAll(src, rep.A['source_tree'], maxn);
+      XA_Errors(previous, '', rep.A['inherited_errors']);
+    end else
+      XB_DumpAll(src, rep.A['before'], maxn);
     AddRequiredElementMasters(src, XA_U, op = 'copy', True);
     c := wbCopyElementToFile(src, XA_U, op = 'copy', True);
     if not Assigned(c) then begin
@@ -627,11 +713,10 @@ def body_create(plan_path: str, out_path: str) -> str:
           it := arr.O[i];
           it.S['edid'] := EditorID(c);
           XB_DumpAll(c, it.A['after'], pl.I['max_nodes']);
+          if it.A['inherited_errors'].Count > 0 then
+            XA_Errors(c, '', it.A['remaining_errors']);
         end;
-      for i := 0 to MasterCount(XA_U) - 1 do
-        XB_R.A['patch_masters'].Add(GetFileName(MasterByIndex(XA_U, i)));
-      XB_R.I['patch_record_count'] := RecordCount(XA_U);
-      XB_R.B['light'] := GetIsESL(XA_U);
+      XA_Inventory;
       if XB_R.B['ok'] then begin
         fs := TFileStream.Create({pliteral(out_path)}, fmCreate);
         try
@@ -655,6 +740,8 @@ def body_verify(patch_name: str, formids: list[str], max_nodes: int) -> str:
         it.S['sig'] := Signature(r);
         it.S['edid'] := EditorID(r);
         it.B['wins'] := IsWinningOverride(r);
+        it.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
+        XA_Parents(r, it.A['parents']);
         XB_DumpAll(r, it.A['tree'], {int(max_nodes)});
       end;"""
         for formid in formids
@@ -662,10 +749,7 @@ def body_verify(patch_name: str, formids: list[str], max_nodes: int) -> str:
     return f"""
     XA_U := XB_File({pliteral(patch_name)});
     if Assigned(XA_U) then begin
-      XB_R.I['patch_record_count'] := RecordCount(XA_U);
-      XB_R.B['light'] := GetIsESL(XA_U);
-      for i := 0 to MasterCount(XA_U) - 1 do
-        XB_R.A['patch_masters'].Add(GetFileName(MasterByIndex(XA_U, i)));
+      XA_Inventory;
       arr := XB_R.A['records'];
 {reads}
     end;

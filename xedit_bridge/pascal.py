@@ -399,8 +399,11 @@ begin
     v := '';
   end;
   it.S['v'] := v;
+  if Pos('[', v) > 0 then
+    if Assigned(LinksTo(e)) then it.B['reference'] := True;
   Inc(count);
   isList := XB_IsList(e);
+  if isList then it.B['sorted'] := IsSorted(e);
   for i := 0 to ElementCount(e) - 1 do begin
     c := ElementByIndex(e, i);
     if Assigned(c) then begin

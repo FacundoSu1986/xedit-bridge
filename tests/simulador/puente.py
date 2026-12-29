@@ -93,19 +93,28 @@ class Simulacion:
         assert isinstance(archivo, Archivo)
         hallazgos = []
 
-        def recorrer(e, ruta):
+        def recorrer(e, registro):
             texto = e.revisar()
             if texto:
-                hallazgos.append({"path": ruta, "description": texto})
+                hallazgos.append(
+                    {
+                        "path": motor.f_path(e),
+                        "description": texto,
+                        "formid": f"{registro.formid:08X}",
+                        "signature": registro.firma,
+                    }
+                )
             for hijo in e.hijos:
-                recorrer(hijo, f"{ruta} \\ {hijo.nombre}")
+                recorrer(hijo, registro)
 
+        motor = Motor(modelo)
         for registro in archivo.registros:
-            recorrer(registro, registro.nombre_largo())
+            recorrer(registro, registro)
         return RunResult(
             ok=True,
             data={
                 "clean": not hallazgos,
+                "loaded_plugins": orden,
                 "check_complete": True,
                 "prospective_integrity": "PASS",
                 "findings": hallazgos,

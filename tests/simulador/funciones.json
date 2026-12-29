@@ -36,7 +36,13 @@
   "BuildRef": [
    1
   ],
+  "CanContainFormIDs": [
+   1
+  ],
   "Check": [
+   1
+  ],
+  "ChildrenOf": [
    1
   ],
   "CleanMasters": [
@@ -135,6 +141,9 @@
   "GetLoadOrderFormID": [
    1
   ],
+  "GetNativeValue": [
+   1
+  ],
   "GroupBySignature": [
    2
   ],
@@ -143,6 +152,9 @@
   ],
   "HasMaster": [
    2
+  ],
+  "IsSorted": [
+   1
   ],
   "IsWinningOverride": [
    1
@@ -168,11 +180,17 @@
   "OverrideCount": [
    1
   ],
+  "Path": [
+   1
+  ],
   "RecordByEditorID": [
    2
   ],
   "RecordByFormID": [
    3
+  ],
+  "RecordByIndex": [
+   2
   ],
   "RecordCount": [
    1

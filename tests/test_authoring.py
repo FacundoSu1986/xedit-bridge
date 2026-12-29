@@ -113,17 +113,19 @@ class Comparaciones(unittest.TestCase):
     def nodos(self, *pares):
         return [{"p": p, "v": v} for p, v in pares]
 
-    def test_reordenar_una_lista_no_es_un_cambio_pero_mezclar_entradas_si(self):
+    def test_lista_ordenada_por_el_motor_admite_permutar_sin_mezclar(self):
         antes = self.nodos(("L\\[0]\\A", "1"), ("L\\[0]\\B", "x"), ("L\\[1]\\A", "2"))
         igual = self.nodos(("L\\[0]\\A", "2"), ("L\\[1]\\A", "1"), ("L\\[1]\\B", "x"))
         otro = self.nodos(("L\\[0]\\A", "2"), ("L\\[0]\\B", "x"), ("L\\[1]\\A", "1"))
 
         def arbol(nodos):
-            return authoring._canonical(authoring._content(nodos))
+            return authoring._canonical(authoring._content(nodos), frozenset({"L"}))
 
         self.assertEqual(arbol(antes), arbol(igual))
         self.assertNotEqual(arbol(antes), arbol(otro))
-        self.assertEqual(authoring.changes(antes, igual), [])
+        lista = {"p": "L", "v": "", "sorted": True}
+        self.assertEqual(authoring.changes([lista, *antes], [lista, *igual]), [])
+        self.assertTrue(authoring.changes([lista, *antes], [lista, *otro]))
 
     def test_cambios_informan_antes_y_despues(self):
         antes = self.nodos(("A", "1"), ("B", "x"), ("Record Header\\FormID", "a"))
@@ -138,6 +140,9 @@ class Comparaciones(unittest.TestCase):
         )
 
     def test_valores_equivalentes_para_el_motor(self):
+        self.assertFalse(authoring._accepted("OneHandSword", "0"))
+        self.assertFalse(authoring._accepted("Otro texto", "7"))
+        self.assertFalse(authoring._accepted("100001", "100000"))
         for guardado, pedido, igual in [
             ("1.100000", "1.1", True),
             ("OneHandSword", "onehandsword", True),
@@ -147,7 +152,14 @@ class Comparaciones(unittest.TestCase):
             ("Bow", "Crossbow", False),
         ]:
             with self.subTest(pedido=pedido):
-                self.assertEqual(authoring._accepted(guardado, pedido), igual)
+                info = (
+                    {"enum": True, "native": "0"}
+                    if guardado.isalpha()
+                    else {"type": "dtFloat"}
+                    if "." in guardado
+                    else {"type": "dtInteger"}
+                )
+                self.assertEqual(authoring._accepted(guardado, pedido, info), igual)
 
 
 class Permiso(unittest.TestCase):
@@ -358,21 +370,22 @@ class Creacion(unittest.TestCase):
         self.ok(informe)
         espada = self.leer().por_nombre("Prueba.esp").propio(("Skyrim.esm", 0x12EB7))
         self.assertEqual(espada.ruta(DANO).v, 7)
-        self.assertEqual(espada.ruta("DNAM\\Flags").v, "001")
+        self.assertEqual(espada.ruta("DNAM\\Flags").v, "00000001")
         self.assertEqual(espada.ruta("DNAM\\Animation Type").texto(), "Bow")
+        self.assertEqual(espada.ruta("DNAM\\Animation Type").v, 7)
         self.assertNotIn(("Skyrim.esm", 0x1E711), espada.referencias())
 
     def test_un_error_explica_como_corregirlo_y_no_publica(self):
         casos = [
             (cambio("DATA - Game Data\\Danio", 1), "Available here: Value | Weight | Damage"),
-            (cambio("DNAM - Data\\Animation Type", "Laser"), "Options: OneHandSword"),
+            (cambio("DNAM - Data\\Animation Type", "Laser"), "Options: HandToHandMelee"),
             (cambio("DNAM - Data\\Flags", "1"), 'use action "flags"'),
             (cambio("DATA - Game Data", "1"), "is a group"),
-            (cambio("TNAM - Template", "WeapTypeSword:1"), "WeapTypeSword"),
+            (cambio("CNAM - Template", "WeapTypeSword:1"), "WeapTypeSword"),
             (
                 {
                     "record": "IronSword",
-                    "edits": [{"path": "TNAM - Template", "ref": "WeapTypeSword"}],
+                    "edits": [{"path": "CNAM - Template", "ref": "WeapTypeSword"}],
                 },
                 "not valid for this field",
             ),

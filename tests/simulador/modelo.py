@@ -109,14 +109,43 @@ ESQUEMA: dict[str, tuple[Def, ...]] = {
         estructura(
             "DNAM - Data",
             [
-                valor("Animation Type", "enum", opciones=("OneHandSword", "OneHandAxe", "Bow")),
+                valor(
+                    "Animation Type",
+                    "enum",
+                    opciones=(
+                        "HandToHandMelee",
+                        "OneHandSword",
+                        "OneHandDagger",
+                        "OneHandAxe",
+                        "OneHandMace",
+                        "TwoHandSword",
+                        "TwoHandAxe",
+                        "Bow",
+                        "Staff",
+                        "Crossbow",
+                    ),
+                ),
                 valor("Speed", "decimal"),
-                valor("Flags", "flags", opciones=("Ignores Normal", "Automatic", "Non-playable")),
+                valor(
+                    "Flags",
+                    "flags",
+                    opciones=(
+                        "Ignores Normal Weapon Resistance",
+                        "Automatic (unused)",
+                        "Has Scope (unused)",
+                        "Can't Drop",
+                        "Hide Backpack (unused)",
+                        "Embedded Weapon (unused)",
+                        "Don't Use 1st Person IS Anim (unused)",
+                        "Non-playable",
+                    ),
+                ),
             ],
             "DNAM",
             True,
         ),
-        valor("TNAM - Template", "ref", "TNAM", firmas=("WEAP",)),
+        valor("TNAM - Attack Fail Sound", "ref", "TNAM", firmas=("SNDR",)),
+        valor("CNAM - Template", "ref", "CNAM", firmas=("WEAP",)),
     ),
     "MISC": (EDID, FULL, *CLAVES),
     "KYWD": (EDID, valor("CNAM - Color", "entero", "CNAM")),
@@ -659,6 +688,9 @@ class Motor:
     def f_mastercount(self, a):
         return len(a.masters)
 
+    def f_recordbyindex(self, a, i):
+        return {"r": self.ref(a.registros[i])}
+
     def f_masterbyindex(self, a, i):
         return {"r": self.ref(self.m.por_nombre(a.masters[i]))}
 
@@ -746,6 +778,9 @@ class Motor:
         return {
             "r": self.ref(Grupo(a, firma) if any(r.firma == firma for r in a.registros) else None)
         }
+
+    def f_childrenof(self, g):
+        return {"r": None}
 
     def f_grouplabel(self, g):
         return int.from_bytes(g.firma.encode("ascii"), "little")
@@ -858,7 +893,23 @@ class Motor:
         return e.etiqueta if isinstance(e, Grupo) else e.nombre
 
     def f_path(self, e):
-        return e.nombre
+        partes = []
+        while e is not None:
+            if isinstance(e, Registro):
+                partes.append(e.firma)
+                break
+            partes.append(e.nombre)
+            e = e.padre
+        return " \\ ".join(reversed(partes))
+
+    def f_issorted(self, e):
+        return bool(e.d.ordenada)
+
+    def f_cancontainformids(self, e):
+        return e.d.tipo == "ref" or any(self.f_cancontainformids(h) for h in e.hijos)
+
+    def f_getnativevalue(self, e):
+        return 0 if e.v is None else e.v
 
     def f_elementcount(self, e):
         return len(e.hijos) if e is not None else 0
@@ -920,7 +971,11 @@ class Motor:
         return 16 if e.d.clase == "lista" and e.d.firma else 0
 
     def f_deftypeastext(self, e):
-        return {"valor": "dtInteger", "lista": "dtArray"}.get(e.d.clase, "dtStruct")
+        if e.d.clase == "valor":
+            return {"decimal": "dtFloat", "lstring": "dtLString", "texto": "dtString"}.get(
+                e.d.tipo, "dtInteger"
+            )
+        return "dtArray" if e.d.clase == "lista" else "dtStruct"
 
     def f_elementtype(self, e):
         return 5 if isinstance(e, Elemento) and e.d.clase == "lista" and not e.d.firma else 3
