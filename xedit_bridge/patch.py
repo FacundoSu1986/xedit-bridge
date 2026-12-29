@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from . import admission, fsx, labgate, native, pascal
+from . import admission, fsx, labgate, locks, native, pascal
 from . import proposal as proposal_mod
 from .config import Config, Profile
 from .localization import MISSING_TEXT
@@ -166,30 +166,66 @@ class Staging:
         self.base = prof
         self.order = list(prof.load_order or [])
         self.masters = dict(prof.masters or {})
+        fsx.physical(self.data)
+        # Una carpeta preexistente nunca se retira al fallar la reserva.
         self.data.mkdir(parents=True, exist_ok=False)
-        self.entries = {name: self._copy(name) for name in self.order}
-        if prof.strings:
-            (self.data / labgate.STRINGS).mkdir()
-        self.strings = {n: self._copy(f"{labgate.STRINGS}/{n}") for n in prof.strings}
+        try:
+            with locks.exclusive(prof.data_path):
+                self.entries = {name: self._copy(name, prof.entries[name]) for name in self.order}
+                if prof.strings:
+                    (self.data / labgate.STRINGS).mkdir()
+                self.strings = {
+                    n: self._copy(f"{labgate.STRINGS}/{n}", entry)
+                    for n, entry in prof.strings.items()
+                }
+        except BaseException as error:
+            # El constructor aún no devolvió el objeto al llamador.
+            try:
+                fsx.remove_tree(self.data)
+            except (OSError, fsx.IntegrityChanged) as exc:
+                error.add_note(f"No se pudo retirar la copia incompleta: {exc}")
+            raise
 
-    def _copy(self, name: str) -> dict:
-        target = self.data / name
-        shutil.copy2(self.base.data_path / name, target)
+    def _copy(self, name: str, expected: dict) -> dict:
+        return self._clone(self.base.data_path / name, self.data / name, expected)
+
+    @staticmethod
+    def _clone(source: Path, target: Path, expected: dict) -> dict:
+        """Contrastar la copia con el manifiesto antes de aceptarla como insumo."""
+        fsx.physical(source)
+        fsx.physical(target)
+        before = fsx.signature(source)
+        if before != expected["identity_size_mtime_links"] or before[-1] != 1:
+            raise labgate.IntegrityChanged(f"Cambió el origen de {source.name}")
+        with source.open("rb") as reader, target.open("xb") as writer:
+            shutil.copyfileobj(reader, writer, length=1024 * 1024)
+        os.utime(target, ns=(source.stat().st_atime_ns, before[3]))
         os.chmod(target, stat.S_IREAD)
-        return labgate.capture(target)
+        copied = labgate.capture(target)
+        if fsx.signature(source) != before or copied["sha256"] != expected["sha256"]:
+            raise labgate.IntegrityChanged(
+                f"La copia difiere del archivo verificado: {source.name}"
+            )
+        return copied
 
     def add(self, source: Path, name: str) -> list[str]:
         """Sumar el parche recién creado al final del orden. Devuelve sus masters."""
+        if name.lower() in {n.lower() for n in self.order}:
+            raise labgate.IntegrityChanged(f"El nuevo archivo ya existe en la captura: {name}")
         target = self.data / name
-        shutil.copyfile(source, target)
-        os.chmod(target, stat.S_IREAD)
+        fsx.physical(source)
+        fsx.physical(target)
+        if target.exists():
+            # SSEEdit puede dejar un archivo nuevo con el nombre reservado.
+            fsx.unlink_copy(target, target.lstat())
+        entry = self._clone(source, target, labgate.capture(source))
         parents = admission.masters(target)
         known = {n.lower(): n for n in self.order}
         missing = [n for n in parents if n.lower() not in known]
         if missing:
             raise ValueError(f"the patch needs plugins outside the load order: {missing}")
         self.masters[name] = [known[n.lower()] for n in parents]
-        self.entries[name] = labgate.capture(target)
+        self.entries[name] = entry
         self.order.append(name)
         return self.masters[name]
 
@@ -271,11 +307,12 @@ def export(
     patch_root = cfg.work_dir / "patches" / run_id
     patch_root.mkdir(parents=True, exist_ok=False)
     staged: list[Staging] = []
-    try:
-        return _export(cfg, output_dir, proposal_id, name, timeout, report, patch_root, staged)
-    finally:
-        for staging in staged:
-            staging.discard()
+    with locks.exclusive(patch_root):
+        try:
+            return _export(cfg, output_dir, proposal_id, name, timeout, report, patch_root, staged)
+        finally:
+            for staging in staged:
+                staging.discard()
 
 
 def _export(

@@ -272,7 +272,7 @@ def _session(cfg: config.Config, folder: Path, apply: bool) -> int:
 def _staging(folder: Path, apply: bool) -> int:
     """Copia del orden de carga que dejó una exportación interrumpida."""
     data = folder / "Data"
-    with _exclusive(data):
+    with _exclusive(folder), _exclusive(data):
         return fsx.remove_tree(data, apply=apply)
 
 

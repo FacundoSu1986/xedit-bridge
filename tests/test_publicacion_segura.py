@@ -1,6 +1,7 @@
 """Regresiones de publicación sobre archivos temporales y el motor simulado."""
 
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -8,7 +9,7 @@ from unittest.mock import patch
 from tests.simulador.ejecutar import host
 from tests.simulador.puente import perfil, simulado
 from tests.test_authoring import cambio, mundo, plan
-from xedit_bridge import authoring, fsx, publication
+from xedit_bridge import authoring, fsx, locks, publication
 from xedit_bridge.config import Config
 
 
@@ -21,6 +22,21 @@ class PublicacionSegura(unittest.TestCase):
         self.destino = raiz / "salida" / "Prueba.esp"
         authoring.enable(self.cfg, self.destino.parent, allow_replace=True)
         self.enterContext(simulado(self.cfg, perfil(self.cfg, mundo())))
+
+    def test_la_limpieza_no_debe_intercalarse_entre_sesiones_de_la_misma_validacion(self):
+        ocupada = []
+
+        def observar(etapa):
+            if etapa == "verify":
+                carpeta = next((self.cfg.work_dir / "patches").glob("*/Data")).parent
+                hilo = threading.Thread(target=lambda: ocupada.append(locks.busy(carpeta)))
+                hilo.start()
+                hilo.join(timeout=5)
+
+        informe = authoring.build(self.cfg, plan(cambio()), preview=True, progress=observar)
+        self.assertTrue(informe["ok"], informe["errors"])
+        self.assertEqual(ocupada, [True])
+        self.assertFalse(locks.busy(Path(informe["report_path"]).parent))
 
     def test_reemplazo_respeta_edicion_externa_durante_la_verificacion(self):
         inicial = authoring.build(self.cfg, plan(cambio()))

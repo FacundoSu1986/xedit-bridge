@@ -29,6 +29,7 @@ from . import (
     fsx,
     labgate,
     leveled,
+    locks,
     native,
     ops,
     publication,
@@ -779,16 +780,18 @@ def build(
     fsx.physical(patch_root)
     patch_root.mkdir(parents=True, exist_ok=False)
     job = _Build(cfg, compiled, report, patch_root, timeout, progress or (lambda _stage: None))
-    try:
-        fsx.write(patch_root / "plan.json", plan)
-        job.run(snapshot_id, None if preview else output, replace, allowed)
-    except _Stop:
-        pass
-    except (ValueError, OSError, RuntimeError) as exc:
-        job.fail(job.stage, str(exc))
-    finally:
-        if job.staging is not None:
-            job.staging.discard()
+    # Cubrir también los intervalos entre sesiones, cuando Data no tiene motor.
+    with locks.exclusive(patch_root):
+        try:
+            fsx.write(patch_root / "plan.json", plan)
+            job.run(snapshot_id, None if preview else output, replace, allowed)
+        except _Stop:
+            pass
+        except (ValueError, OSError, RuntimeError) as exc:
+            job.fail(job.stage, str(exc))
+        finally:
+            if job.staging is not None:
+                job.staging.discard()
     report["report_path"] = str(patch_root / "report.json")
     return _finish(report, patch_root)
 

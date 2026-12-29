@@ -253,6 +253,35 @@ class Mantenimiento(unittest.TestCase):
         self.assertFalse(sesion.exists())
         self.assertTrue(perfil.data_path.is_dir())
 
+    def test_respetar_la_copia_entre_la_creacion_y_la_verificacion_del_esp(self):
+        parche = self.cfg.work_dir / "patches" / "0123456789abcdef"
+        data = parche / "Data"
+        data.mkdir(parents=True)
+        (data / "Prueba.esp").write_bytes(plugin())
+        listo = threading.Event()
+        terminar = threading.Event()
+
+        def crear():
+            with locks.exclusive(parche):
+                listo.set()
+                terminar.wait(30)
+
+        hilo = threading.Thread(target=crear)
+        hilo.start()
+        try:
+            self.assertTrue(listo.wait(10))
+            informe = self.consola("clean", "--apply")
+            self.assertIn(
+                parche.relative_to(self.cfg.root).as_posix(),
+                [p["path"] for p in informe["skipped"]],
+            )
+            self.assertEqual((data / "Prueba.esp").read_bytes(), plugin())
+        finally:
+            terminar.set()
+            hilo.join(5)
+        self.consola("clean", "--apply")
+        self.assertFalse(data.exists())
+
     def test_retira_la_copia_de_trabajo_de_una_exportacion_interrumpida(self):
         resto = self.cfg.work_dir / "patches" / "0123456789abcdef" / "Data"
         resto.mkdir(parents=True)
