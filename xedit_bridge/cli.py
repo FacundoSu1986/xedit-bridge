@@ -291,6 +291,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="incluir todos los snapshots menos el último",
     )
+    clean.add_argument(
+        "--mcp-history",
+        action="store_true",
+        help="incluir los trabajos MCP terminados y sus respuestas antiguas respetando --keep-last",
+    )
     clean.add_argument("--apply", action="store_true", help="eliminar los elementos seleccionados")
 
     _sub(sub, "mcp", "run the MCP server on stdio")
@@ -336,7 +341,14 @@ def _execute(args: argparse.Namespace) -> int:
     if args.cmd == "clean":
         from .maintenance import clean
 
-        report = clean(cfg, args.keep_last, args.unused_admissions, args.apply, args.old_snapshots)
+        report = clean(
+            cfg,
+            args.keep_last,
+            args.unused_admissions,
+            args.apply,
+            args.old_snapshots,
+            mcp_history=args.mcp_history,
+        )
         print(json.dumps(safety.complete(report), indent=2))
         return 0 if report["ok"] else 1
 

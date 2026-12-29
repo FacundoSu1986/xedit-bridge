@@ -8,7 +8,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import admission, config, fsx, labgate, locks
+from . import admission, config, fsx, jobs, labgate, locks
 
 _ID = re.compile("[a-f0-9]{16}")
 _SESSION_FILES = {
@@ -294,12 +294,105 @@ def _staging(folder: Path, apply: bool) -> int:
     return size
 
 
+def _history(cfg: config.Config, keep: int, apply: bool, report: dict) -> None:
+    """Retirar trabajos terminados. Cada respuesta paginada debe identificar a su dueño."""
+    root = cfg.work_dir / "mcp_jobs"
+    responses = cfg.work_dir / "responses"
+    expired: set[tuple[str, str]] = set()
+    for path in [root, responses]:
+        labgate.physical(path)
+
+    def remove_job(folder: Path) -> int:
+        labgate.physical(folder)
+        with _exclusive(folder):
+            state_path, response_path = folder / "state.json", folder / "response.json"
+            for path in [state_path, response_path]:
+                labgate.physical(path)
+            state = fsx.read(state_path)
+            if (
+                not isinstance(state, dict)
+                or state.get("job_id") != folder.name
+                or state.get("status") not in ("done", "failed", "cancelled")
+                or not re.fullmatch(r"xedit_[a-z_]+", str(state.get("tool", "")))
+            ):
+                raise ValueError("Trabajo en curso, interrumpido o desconocido")
+            result = fsx.read(response_path)
+            if (
+                not isinstance(result, dict)
+                or result.get("job_id") != folder.name
+                or type(result.get("ok")) is not bool
+                or result.get("status") != state["status"]
+            ):
+                raise ValueError("La respuesta no corresponde al trabajo")
+            count = _clear(folder, {"state.json", "response.json"}, set(), apply)
+            if isinstance(result.get("result_id"), str):
+                expired.add((folder.name, result["result_id"]))
+            return count
+
+    def remove_result(path: Path, identity: list[int]) -> int:
+        labgate.physical(path)
+        if not path.is_file() or identity[4] != 1 or fsx.signature(path) != identity:
+            raise fsx.IntegrityChanged("La respuesta cambió durante la limpieza")
+        if apply:
+            path.unlink()
+        return identity[2]
+
+    def newest(path: Path):
+        return path.lstat().st_mtime_ns, path.name
+
+    if root.exists():
+        folders = sorted(
+            (p for p in root.iterdir() if jobs._JOB_ID.fullmatch(p.name)), key=newest, reverse=True
+        )
+        for folder in folders[keep:]:
+            _attempt(cfg, folder, lambda f=folder: remove_job(f), report)
+    if responses.exists():
+        kept = 0
+        paths = sorted(
+            (
+                p
+                for p in responses.iterdir()
+                if p.suffix == ".json" and jobs._RESULT_ID.fullmatch(p.stem)
+            ),
+            key=newest,
+            reverse=True,
+        )
+        for path in paths:
+            try:
+                labgate.physical(path)
+                signature = fsx.signature(path)
+                data = fsx.read(path)
+                if (
+                    not isinstance(data, dict)
+                    or data.get("id") != path.stem
+                    or not jobs._RESULT_ID.fullmatch(str(data.get("nonce", "")))
+                    or not isinstance(data.get("text"), str)
+                    or "job_id" not in data
+                ):
+                    raise ValueError("Respuesta sin identificación válida")
+                owner = data["job_id"]
+                if owner is None:
+                    # Las consultas inmediatas no tienen carpeta de trabajo.
+                    if kept < keep:
+                        kept += 1
+                        continue
+                elif not isinstance(owner, str) or (owner, path.stem) not in expired:
+                    continue
+                _attempt(cfg, path, lambda p=path, s=signature: remove_result(p, s), report)
+            except (ValueError, RuntimeError, OSError) as exc:
+                report["skipped"].append(
+                    {"path": path.relative_to(cfg.root).as_posix(), "reason": str(exc)}
+                )
+
+
 def clean(
     cfg: config.Config,
     keep_last: int,
     unused_admissions: bool,
     apply: bool,
     old_snapshots: bool = False,
+    *,
+    mcp_history: bool = False,
 ) -> dict:
     """Respetar los índices de copias y el mutex de cada sesión en curso."""
     if keep_last < 0:
@@ -323,6 +416,8 @@ def clean(
                 _attempt(cfg, folder, lambda f=folder: _staging(f, apply), report)
         for folder in expired:
             _attempt(cfg, folder, lambda f=folder: _remove(cfg, f, apply), report)
+        if mcp_history:
+            _history(cfg, keep_last, apply, report)
         if old_snapshots:
             _drop_snapshots(cfg, 1, apply, report)
     return {

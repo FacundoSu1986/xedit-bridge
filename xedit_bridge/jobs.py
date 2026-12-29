@@ -28,6 +28,7 @@ class Control:
         self._lock = threading.Lock()
         self._sealed = False
         self.peak_bytes: int | None = None
+        self.job_id: str | None = None
 
     def cancel(self) -> bool:
         with self._lock:
@@ -78,6 +79,7 @@ class Journal:
 
     @contextmanager
     def active(self, control: Control) -> Iterator[None]:
+        control.job_id = self.state["job_id"]
         token = _current.set(control)
         try:
             if self.root is not None:
@@ -200,12 +202,18 @@ def percentiles(values: list[float]) -> dict:
 
 def store_result(cfg: Config, payload: dict) -> str:
     ident = uuid4().hex
+    control = _current.get()
     text = json.dumps(
         safety.complete(payload), ensure_ascii=False, allow_nan=False, separators=(",", ":")
     )
     fsx.write(
         cfg.work_dir / "responses" / (ident + ".json"),
-        {"id": ident, "nonce": uuid4().hex, "text": text},
+        {
+            "id": ident,
+            "nonce": uuid4().hex,
+            "text": text,
+            "job_id": control.job_id if control else None,
+        },
     )
     return ident
 
