@@ -23,7 +23,18 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from . import admission, authoring_pas, fsx, labgate, native, ops, publication, safety, schema
+from . import (
+    admission,
+    authoring_pas,
+    fsx,
+    labgate,
+    leveled,
+    native,
+    ops,
+    publication,
+    safety,
+    schema,
+)
 from .config import Config, Profile
 from .patch import Staging, _finish, _normalize_value, _stage, lost_text
 from .runner import Bridge, RunResult
@@ -952,15 +963,30 @@ class _Build:
         assert self.staging
         name = self.plan["patch"]
         formids = [str(r["formid"]) for r in results]
+        roots = {r["formid"] for r in results if r.get("sig") in leveled.SIGNATURES}
+        audit_lists = bool(roots)
         data = self.session(
             self.bridge.run(
-                authoring_pas.body_verify(name, formids, MAX_NODES),
+                authoring_pas.body_verify(name, formids, MAX_NODES, audit_lists),
                 self.staging.profile(),
                 timeout=self.timeout,
                 gate=partial(labgate.patch_transaction, allowed_new=()),
-                prelude=authoring_pas.PRELUDE,
+                prelude=authoring_pas.PRELUDE + (leveled.PRELUDE if audit_lists else ""),
             )
         )
+        if audit_lists:
+            try:
+                lists = leveled.analyze(data.get("list_graph", {}), 10, roots)
+            except ValueError as exc:
+                self.stop(str(exc))
+            self.report["leveled_lists"] = lists
+            if lists["cycle_edges"]:
+                self.stop(
+                    "Circular leveled list: "
+                    + " -> ".join(n["record_key"] for n in lists["cycles"][0])
+                )
+            if not lists["coverage_complete"]:
+                self.stop("Unresolved leveled list entries")
         problems = []
         if data.get("tree_truncated"):
             self.stop("incomplete record tree on verification")

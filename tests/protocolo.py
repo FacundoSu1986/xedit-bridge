@@ -276,6 +276,8 @@ async def sesion(escritura):
         assert informe["same_record"] and informe["changes"][0]["after"] == "9"
         assert "Skyrim.esm" in (await pedir("dependencies", {"plugin": "Armas.esp"}))["masters"]
         await pedir("plugins")
+        listas = await pedir("list_cycles", {"limit": 2})
+        assert listas["clean"] and listas["checked_lists"] == 1
         await pedir("plugin_contents", {"plugin": "Armas.esp"})
         assert (await pedir("resolve", {"ident": "IronSword"}))["resolved"]["record_key"] == ident[
             "ident"

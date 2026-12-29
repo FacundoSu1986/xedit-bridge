@@ -618,6 +618,32 @@ class Ops:
             result.error = "Check patch inventory, header, load order and winning overrides"
         return result
 
+    def list_cycles(
+        self, limit: int = 50, snapshot_id: str | None = None, timeout: int | None = None
+    ) -> RunResult:
+        """Analizar todas las listas ganadoras en la misma sesión."""
+        from . import admission, leveled
+
+        limit = _bounded("limit", limit, (1, 200))
+        prof = admission.snapshot_for(self.cfg, snapshot_id)
+        result = self._run(leveled.BODY, prof, timeout, prelude=leveled.PRELUDE)
+        graph = result.data.pop("list_graph", {})
+        if not result.ok:
+            result.data.update(clean=False, coverage_complete=False)
+            return result
+        loaded = [
+            n.lower() for n in result.data.pop("loaded_order", []) if n.lower() != "skyrimse.exe"
+        ]
+        try:
+            if loaded != [n.lower() for n in prof.plugins]:
+                raise ValueError("Engine loaded a different order")
+            result.data.update(leveled.analyze(graph, limit))
+        except ValueError as exc:
+            result.ok = False
+            result.error = str(exc)
+            result.data.update(ok=False, clean=False, coverage_complete=False)
+        return result
+
     def batch_read(
         self, requests: list, snapshot_id: str | None = None, timeout: int | None = None
     ) -> RunResult:

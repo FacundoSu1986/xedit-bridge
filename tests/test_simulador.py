@@ -10,7 +10,7 @@ from tests.simulador.ejecutar import TABLA, host, llamadas
 from tests.simulador.modelo import Modelo
 from tests.simulador.puente import perfil, simulado
 from tests.test_authoring import DANO, mundo
-from xedit_bridge import authoring_pas, ops, pascal, worker_pas
+from xedit_bridge import authoring_pas, leveled, ops, pascal, worker_pas
 from xedit_bridge import patch as patch_mod
 from xedit_bridge.config import Config
 
@@ -23,6 +23,7 @@ def programas():
     return {
         "selftest": pascal.body_selftest(),
         "active": pascal.body_active("P.esp"),
+        "list_cycles": leveled.BODY,
         "worker": worker_pas.body("directorio/"),
         "batch": pascal.body_batch(
             [("plugins", pascal.body_plugins()), ("resolve", pascal.body_resolve(*formid))]
@@ -54,19 +55,26 @@ def programas():
         ),
         "create": authoring_pas.body_create("plan.json", "p.esp"),
         "verify": authoring_pas.body_verify("P.esp", ["00012EB7"], 100),
+        "verify_lists": authoring_pas.body_verify("P.esp", ["00012EB7"], 100, True),
     }
+
+
+def extra_de(nombre):
+    if nombre == "worker":
+        return worker_pas.prelude()
+    if nombre == "list_cycles":
+        return leveled.PRELUDE
+    if nombre == "verify_lists":
+        return authoring_pas.PRELUDE + leveled.PRELUDE
+    return authoring_pas.PRELUDE if nombre in ("create", "verify") else ""
 
 
 class Estatico(unittest.TestCase):
     """El intérprete no avisa de una función inexistente hasta que la ejecuta."""
 
     def test_cada_llamada_existe_y_recibe_la_cantidad_correcta_de_argumentos(self):
-        propias = authoring_pas.PRELUDE
         for nombre, cuerpo in programas().items():
-            extra = propias if nombre in ("create", "verify") else ""
-            if nombre == "worker":
-                extra = worker_pas.prelude()
-            codigo = pascal.render(cuerpo, "salida.json", "0" * 16, extra)
+            codigo = pascal.render(cuerpo, "salida.json", "0" * 16, extra_de(nombre))
             conocidas = {n.lower(): a for n, a in TABLA["funciones"].items()}
             conocidas |= {n.lower(): [a] for n, a in TABLA["nativas"].items()}
             for funcion, args in re.findall(

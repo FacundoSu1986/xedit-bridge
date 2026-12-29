@@ -144,6 +144,7 @@ class Servidor(unittest.TestCase):
                 ],
             },
         ),
+        "xedit_list_cycles": ("list_cycles", {}),
         "xedit_verify_patch": ("verify_patch", {"name": "Mi.esp"}),
         "xedit_plugins": ("plugins", {}),
         "xedit_plugin_contents": ("contents", {"plugin": "Prueba.esp"}),

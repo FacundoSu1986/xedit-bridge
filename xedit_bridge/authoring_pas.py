@@ -931,7 +931,9 @@ def body_create(plan_path: str, out_path: str) -> str:
     """
 
 
-def body_verify(patch_name: str, formids: list[str], max_nodes: int) -> str:
+def body_verify(
+    patch_name: str, formids: list[str], max_nodes: int, audit_lists: bool = False
+) -> str:
     """Sesión nueva sobre el archivo escrito: qué guardó realmente el parche."""
     reads = "\n".join(
         f"""      it := arr.AddObject;
@@ -953,5 +955,6 @@ def body_verify(patch_name: str, formids: list[str], max_nodes: int) -> str:
       XA_Inventory;
       arr := XB_R.A['records'];
 {reads}
+      {"XL_Graph(XA_U);" if audit_lists else ""}
     end;
     """

@@ -24,6 +24,7 @@ from . import (
     batch,
     inspection,
     jobs,
+    leveled,
     publication,
     review,
     safety,
@@ -645,6 +646,15 @@ _SIDE = {
 TOOLS.extend(
     [
         _tool(
+            "xedit_list_cycles",
+            "Check winning leveled lists for circular references. Inspect clean, coverage_complete, "
+            "unresolved and truncated. Limit bounds reported examples, not the traversal.",
+            {
+                "snapshot_id": _SNAPSHOT,
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
+            },
+        ),
+        _tool(
             "xedit_compare",
             "Compare editable contents of two versions or records of the same signature in one session. Each side takes ident and optional plugin. Returns field differences.",
             {"left": _SIDE, "right": _SIDE, "snapshot_id": _SNAPSHOT},
@@ -984,6 +994,9 @@ def capabilities(cfg: cfgmod.Config) -> dict:
             "timeout_s": cfg.max_timeout,
             "max_nodes": ops_mod.NODES_RANGE[1],
             "batch_reads": batch.MAX_CALLS,
+            "leveled_lists": leveled.MAX_LISTS,
+            "leveled_entries": leveled.MAX_ENTRIES,
+            "patch_leveled_depth": leveled.MAX_DEPTH,
             "batch_rows": batch.MAX_ROWS,
             "page_size": ops_mod.LIMIT_RANGE[1],
             "fields": ops_mod.MAX_FIELDS,
@@ -1301,6 +1314,14 @@ class Server:
                     data=inspection.snapshot_diff(
                         cfg, text("base_snapshot_id") or "", text("snapshot_id")
                     ),
+                )
+            )
+        if name == "xedit_list_cycles":
+            return reply(
+                ops.list_cycles(
+                    limit=_int_arg(args, "limit", 50),
+                    snapshot_id=text("snapshot_id"),
+                    timeout=timeout,
                 )
             )
         if name == "xedit_compare":

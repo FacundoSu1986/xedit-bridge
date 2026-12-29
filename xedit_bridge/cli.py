@@ -38,7 +38,9 @@ def _emit(result: RunResult, as_json: bool) -> int:
                 print(tail, file=sys.stderr)
     if not result.ok:
         return 1
-    if result.data.get("authority") and not result.data.get("clean"):
+    if (result.data.get("authority") or "cycle_edges" in result.data) and not result.data.get(
+        "clean"
+    ):
         return 3
     return 0
 
@@ -101,7 +103,11 @@ def build_parser() -> argparse.ArgumentParser:
     active.add_argument("plugin")
     batch = _sub(sub, "batch-read", "procesar un archivo JSON de lecturas en una sola sesión")
     batch.add_argument("requests", type=Path)
-    for command in (compare, dep, diff, active, batch):
+    cycles = _sub(
+        sub, "list-cycles", "comprobar referencias circulares en las listas de nivel ganadoras"
+    )
+    cycles.add_argument("--limit", type=int, default=50, help="máximo de ejemplos de ciclo")
+    for command in (compare, dep, diff, active, batch, cycles):
         command.add_argument("--snapshot", help="ID de la captura, por defecto la última")
     scan = _sub(sub, "scan", "buscar por índice incluidos los registros anidados")
     scan.add_argument("signature", nargs="?", default="*")
@@ -443,6 +449,7 @@ def _execute(args: argparse.Namespace) -> int:
         "snapshot-diff",
         "batch-read",
         "verify-patch",
+        "list-cycles",
         "patch",
     }:
         if args.profile and args.snapshot and args.snapshot != args.profile:
@@ -470,6 +477,8 @@ def _execute(args: argparse.Namespace) -> int:
     if args.cmd == "batch-read":
         requests = json.loads(args.requests.read_text(encoding="utf-8-sig"))
         return _emit(ops.batch_read(requests, args.snapshot, args.timeout), args.json)
+    if args.cmd == "list-cycles":
+        return _emit(ops.list_cycles(args.limit, args.snapshot, args.timeout), args.json)
     if args.cmd == "verify-patch":
         return _emit(ops.verify_patch(args.plugin, args.snapshot, args.timeout), args.json)
     if args.cmd == "patch":

@@ -230,6 +230,7 @@ El informe completo queda en `.bridge/<instancia>/work/patches/<run>/report.json
 | `xedit_proposal` | Vista previa de una decisión de daño o valor de un arma. |
 | `xedit_merge` | Ensayar una fusión por campo entre versiones de varios registros. |
 | `xedit_recipe` | Preparar recetas de fabricación COBJ y sumar cantidades repetidas. |
+| `xedit_list_cycles` | Buscar referencias circulares entre listas ganadoras y señalar entradas sin resolver. |
 | `xedit_leveled_list` | Incorporar entradas de LVLI sin volver a insertar la misma combinación de objeto, nivel y cantidad. |
 | `xedit_translate` | Traducir campos de texto tras comprobar su contenido actual. |
 | `xedit_verify_patch` | Tras activar el parche y recapturar, verificar su contenido y qué registros siguen ganando. |
