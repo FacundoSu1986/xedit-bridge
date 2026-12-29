@@ -23,7 +23,9 @@ En Linux x86-64 instalá también `fpc-source` de la misma versión. Verificá l
 
 ```bash
 sudo apt-get install fpc-source
-python tests/simulador/construir.py /tmp/xedit-sim --jvcl /tmp/xedit-sim/jvcl --win64-src /usr/share/fpcsrc/3.2.2 --ppc ppcx64
+version="$(fpc -iV)"
+ppc="$(command -v "ppcx64-$version" || command -v ppcx64)"
+python tests/simulador/construir.py /tmp/xedit-sim --jvcl /tmp/xedit-sim/jvcl --win64-src "/usr/share/fpcsrc/$version" --ppc "$ppc"
 ```
 
 Copiá `/tmp/xedit-sim/win64/build/host.exe` a un directorio de pruebas en Windows, abrí PowerShell en la raíz del repo y ajustá la ruta.

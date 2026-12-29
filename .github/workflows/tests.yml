@@ -44,8 +44,8 @@ jobs:
 
   # Ejecuta los programas Pascal en el intérprete que incluye SSEEdit, sobre un modelo del motor.
   interprete:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -57,12 +57,89 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -q
-          sudo apt-get install -q -y --no-install-recommends fp-compiler fp-units-base fp-units-fcl
+          sudo apt-get install -q -y --no-install-recommends fp-compiler fp-units-base fp-units-fcl fpc-source
           python tests/simulador/construir.py "$RUNNER_TEMP/sim" | tee construir.log
           echo "XEDIT_SIM_HOST=$(tail -n 1 construir.log)" >> "$GITHUB_ENV"
+      - name: Compilar también el intérprete de Windows con la misma revisión de JVCL
+        run: |
+          set -euo pipefail
+          version="$(fpc -iV)"
+          ppc="$(command -v "ppcx64-$version" || command -v ppcx64)"
+          python tests/simulador/construir.py "$RUNNER_TEMP/sim" \
+            --jvcl "$RUNNER_TEMP/sim/jvcl" --win64-src "/usr/share/fpcsrc/$version" --ppc "$ppc"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: interprete-win64
+          path: ${{ runner.temp }}/sim/win64/build/host.exe
+          if-no-files-found: error
+          retention-days: 1
       - name: Pruebas con el intérprete
         run: python -B -m unittest discover -s tests -v
       - name: Probar por stdio todas las herramientas publicadas con el SDK oficial de MCP
         run: |
           python -m pip install -r tests/requirements-sdk.txt
           python -B -m tests.protocolo
+
+  interprete_windows:
+    needs: interprete
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          architecture: x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: interprete-win64
+          path: ${{ runner.temp }}/sim
+      - name: Ejecutar todas las pruebas en Windows sin omisiones
+        env:
+          XEDIT_SIM_HOST: ${{ runner.temp }}/sim/host.exe
+        run: |
+          @'
+          import unittest
+          suite = unittest.defaultTestLoader.discover("tests", top_level_dir=".")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or not result.testsRun or result.skipped:
+              raise SystemExit(1)
+          '@ | python -B -
+      - name: Comprobar el protocolo con el cliente MCP de Windows
+        if: matrix.python == '3.12'
+        env:
+          XEDIT_SIM_HOST: ${{ runner.temp }}/sim/host.exe
+        run: |
+          python -m pip install -r tests/requirements-sdk.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -B -m tests.protocolo
+
+  inventario:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/checkout@v4
+        with:
+          repository: TES5Edit/TES5Edit
+          ref: f5c00f3fa3ee39511185515802647246c807f759
+          path: fuentes-xedit
+          persist-credentials: false
+          sparse-checkout: |
+            Core
+            xEdit
+      - name: Cotejar plantillas, campos y mandos con SSEEdit 4.1.5f
+        run: python -B -m scripts.inventario fuentes-xedit --check

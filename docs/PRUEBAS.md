@@ -2,6 +2,8 @@
 
 ## Qué demuestra cada prueba
 
+El flujo [Tests](../.github/workflows/tests.yml) compila el intérprete en Linux para Linux y Windows x64. En Windows la matriz con intérprete exige que no se omita ningún caso en las tres versiones de Python. El cliente MCP se ejecuta en ambos sistemas. Otro trabajo contrasta los inventarios con las fuentes de la revisión exacta de SSEEdit. Estas verificaciones se pueden reproducir a partir de la guía del simulador y los comandos que siguen.
+
 | Capa | Qué ejercita | Qué queda para una instalación real |
 | --- | --- | --- |
 | Pruebas unitarias y de archivos | Contratos, capturas, permisos, reemplazos, interrupciones y parser del log | Permisos locales, antivirus y comportamiento de tu instalación |
