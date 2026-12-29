@@ -117,3 +117,29 @@ def exclusive(folder: Path) -> Iterator[None]:
             yield
         finally:
             os.close(fd)
+
+
+def busy(folder: Path) -> bool:
+    """Comprobar un trabajo sin esperar a que termine."""
+    if sys.platform == "win32":
+        mutex = ProcessMutex(name_for(folder))
+        try:
+            if not mutex.acquire(0):
+                return True
+        except RuntimeError:
+            if not mutex.abandoned:
+                raise
+        finally:
+            mutex.release()
+        return False
+    else:
+        import fcntl
+
+        fd = os.open(folder, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return False
+        except BlockingIOError:
+            return True
+        finally:
+            os.close(fd)

@@ -209,6 +209,9 @@ El informe completo queda en `.bridge/<instancia>/work/patches/<run>/report.json
 | `xedit_schema` | Enumerar firmas, consultar opciones y distinguir definiciones documentadas de campos presentes. |
 | `xedit_batch_read` | Resolver hasta 32 consultas de lectura en una sola apertura del motor. |
 | `xedit_scan` | Recorrer el índice completo, con filtro opcional por celda, mundo o diálogo contenedor. |
+| `xedit_jobs` | Ver trabajos recientes y tiempos p50 y p95 de las llamadas completadas. |
+| `xedit_cancel_job` | Solicitar la cancelación del trabajo activo antes de publicar o recapturar. |
+| `xedit_result` | Recuperar por páginas una respuesta recortada, incluso tras reconectar el cliente. |
 | `xedit_job` | Esperar el resultado de una operación larga. |
 | `xedit_plugins` | Orden de carga: posición, masters, marcas y cantidad de registros. |
 | `xedit_plugin_contents` | Autor, masters y tipos de registro de un plugin. |

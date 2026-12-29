@@ -15,7 +15,7 @@ from typing import Any
 
 from . import config as cfgmod
 from . import dialogs as dialog_policy
-from . import labgate, locks, pascal, procs, win32gui
+from . import jobs, labgate, locks, pascal, procs, win32gui
 
 #: Tiempo para que el motor termine de escribir result.json antes de cerrarlo (modo creación).
 RESULT_GRACE = 20.0
@@ -108,6 +108,7 @@ class Bridge:
         session = None
         result = None
         try:
+            jobs.checkpoint()
             timeout = self.cfg.bound_timeout(timeout)
             self.acquire_data(mutex, timeout)
             session = self._prepare(profile)
@@ -228,6 +229,7 @@ class Bridge:
         deadline = started + timeout
         try:
             while True:
+                jobs.checkpoint()
                 if observed is not None:
                     observed.poll()
                 if time.monotonic() >= deadline:

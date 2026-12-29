@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, overload
 from uuid import uuid4
 
-from . import __version__, authoring, batch, publication, review, safety
+from . import __version__, authoring, batch, jobs, publication, review, safety
 from . import config as cfgmod
 from . import ops as ops_mod
 from .native import AUTHORITY
@@ -535,9 +535,44 @@ TOOLS.append(
         ("requests",),
     )
 )
+TOOLS += [
+    _tool(
+        "xedit_jobs",
+        "Recent jobs, progress and observed wall time percentiles by tool.",
+        {"limit": _count(20, (1, 100))},
+        timeout=False,
+    ),
+    _tool(
+        "xedit_cancel_job",
+        "Request cancellation of this server's active job before publication or recapture. "
+        "Use xedit_job to verify completion.",
+        {"job_id": _S},
+        ("job_id",),
+        _LOCAL,
+        timeout=False,
+    ),
+    _tool(
+        "xedit_result",
+        "Recover a clipped response without running xEdit again. Concatenate chunks "
+        "as JSON in cursor order. For previews use xedit_patch_details.",
+        {"result_id": _S, "cursor": _S},
+        ("result_id",),
+        timeout=False,
+    ),
+]
 _SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in [*TOOLS, *WRITE_TOOLS, REFRESH_TOOL]}
 _NEEDS_PERMISSION = frozenset(tool["name"] for tool in WRITE_TOOLS)
-_IMMEDIATE = frozenset({"xedit_status", "xedit_capabilities", "xedit_job", "xedit_patch_details"})
+_IMMEDIATE = frozenset(
+    {
+        "xedit_status",
+        "xedit_capabilities",
+        "xedit_job",
+        "xedit_patch_details",
+        "xedit_jobs",
+        "xedit_cancel_job",
+        "xedit_result",
+    }
+)
 
 
 def _json(payload: dict[str, Any]) -> str:
@@ -612,6 +647,18 @@ def _text_result(
                 data.update(ok=False, review_complete=False, preview_id=result.data["preview_id"])
                 payload.setdefault("errors", []).append(
                     "Incomplete preview. Read every page with xedit_patch_details."
+                )
+            elif cfg is not None and cfg.root.is_absolute():
+                complete = {
+                    "ok": result.ok,
+                    "notice": safety.UNTRUSTED_NOTICE,
+                    "untrusted_data": result.data,
+                }
+                if result.errors:
+                    complete["errors"] = result.errors
+                payload["result_id"] = jobs.store_result(cfg, complete)
+                payload.setdefault("errors", []).append(
+                    "Incomplete response. Retrieve all chunks with xedit_result."
                 )
             if result.data.get("authority") == AUTHORITY:
                 # Un cliente anterior todavía debe rechazar una entrega incompleta.
@@ -801,7 +848,13 @@ def capabilities(cfg: cfgmod.Config) -> dict:
 class Job:
     """Una operación del motor que puede durar más que la paciencia del cliente."""
 
-    def __init__(self, name: str, args: dict[str, Any], run: Callable[[Job], dict[str, Any]]):
+    def __init__(
+        self,
+        cfg: cfgmod.Config,
+        name: str,
+        args: dict[str, Any],
+        run: Callable[[Job], dict[str, Any]],
+    ):
         self.id = uuid4().hex[:12]
         self.name = name
         self.key = json.dumps([name, args], sort_keys=True, default=str)
@@ -811,16 +864,47 @@ class Job:
         self.delivered = False
         self.done = threading.Event()
         self._run = run
+        self.control = jobs.Control()
+        self.journal = jobs.Journal(cfg, self.id, name)
         # daemon: si el cliente se cierra, el motor termina con el proceso (ver procs.py).
         threading.Thread(target=self._work, name=f"xedit-{self.id}", daemon=True).start()
 
+    def progress(self, stage: str) -> None:
+        self.control.enter(stage)
+        self.stage = stage
+        self.journal.write(stage=stage)
+
     def _work(self) -> None:
         try:
-            self.result = self._run(self)
-        except Exception as exc:  # noqa: BLE001
-            # El detalle queda en stderr: puede traer rutas locales y texto de plugins.
-            traceback.print_exc(file=sys.stderr)
-            self.result = _error_result(f"internal error: {exc}")
+            with self.journal.active(self.control):
+                try:
+                    self.progress("starting")
+                    result = self._run(self)
+                    self.control.enter("finished")
+                except Exception as exc:
+                    if self.control.requested.is_set():
+                        result = _error_result("Operación cancelada", "CANCELLED")
+                    else:
+                        traceback.print_exc(file=sys.stderr)
+                        result = _error_result(f"internal error: {exc}", "INTERNAL_ERROR")
+                payload = result["structuredContent"]
+                status = (
+                    "done"
+                    if payload["ok"]
+                    else "cancelled"
+                    if payload.get("error_code") == "CANCELLED"
+                    else "failed"
+                )
+                payload.update(job_id=self.id, status=status)
+                try:
+                    self.journal.finish(payload)
+                except (OSError, RuntimeError, ValueError):
+                    payload["retention_warning"] = (
+                        "Result could not be retained. Keep this response."
+                    )
+                self.result = _envelope(payload)
+        except Exception as exc:
+            self.result = _error_result(f"job unavailable: {exc}", "JOB_UNAVAILABLE")
         finally:
             self.done.set()
 
@@ -893,9 +977,9 @@ class Server:
             )
 
         def run(job: Job) -> dict[str, Any]:
-            return self.dispatch(name, args, lambda stage: setattr(job, "stage", stage))
+            return self.dispatch(name, args, job.progress)
 
-        job = Job(name, args, run)
+        job = Job(self.cfg, name, args, run)
         self.jobs = [*self.jobs, job][-KEPT_JOBS:]
         return job.wait(WAIT_SECONDS)
 
@@ -910,13 +994,15 @@ class Server:
         else:
             job = next((job for job in self.jobs if job.id == job_id), None)
             if job is None:
-                raise ValueError(f"unknown job_id: {job_id}")
+                return _envelope(jobs.recover(self.cfg, job_id))
         return job.wait(WAIT_SECONDS)
 
     def close(self) -> None:
         job = self._running()
         if job is not None:
-            job.done.wait(CLOSE_SECONDS)
+            if not job.done.wait(CLOSE_SECONDS):
+                job.control.cancel()
+                job.done.wait(CLOSE_SECONDS)
 
     # -- herramientas
     def dispatch(
@@ -960,6 +1046,24 @@ class Server:
             return reply(RunResult(ok=True, data=cfg.status()))
         if name == "xedit_job":
             return self._job(text("job_id"))
+        if name == "xedit_jobs":
+            limit = ops_mod._bounded("limit", _int_arg(args, "limit", 20), (1, 100))
+            return reply(RunResult(True, data=jobs.recent(cfg, limit)))
+        if name == "xedit_cancel_job":
+            job = self._running()
+            if job is None or job.id != text("job_id"):
+                return _error_result("No matching running job in this server.", "JOB_NOT_RUNNING")
+            if not job.control.cancel():
+                return _error_result(
+                    "Publication, recapture or completion already started. Check the result.",
+                    "TOO_LATE",
+                )
+            return _envelope({"ok": True, "job_id": job.id, "status": "cancellation_requested"})
+        if name == "xedit_result":
+            return reply(
+                RunResult(True, data=jobs.page(cfg, text("result_id") or "", text("cursor"))),
+                review.CHUNK,
+            )
         if name == "xedit_refresh":
             grant = publication.refresh_grant(cfg)
             if grant is None:
@@ -967,6 +1071,8 @@ class Server:
                     "refresh is not enabled. Use bridge.py enable-refresh locally.",
                     "PERMISSION_DENIED",
                 )
+            if progress:
+                progress("refresh")
             return reply(ops.refresh_snapshot(keep=2 if grant["prune"] else None, grant=grant))
         if name == "xedit_patch_details":
             return reply(

@@ -6,7 +6,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import admission, labgate, locks, runner, win32gui
+from . import admission, jobs, labgate, locks, runner, win32gui
 
 AUTHORITY = "SSEEdit-native-CheckForErrors"
 LOG_LIMIT = 3 * 1024 * 1024
@@ -428,6 +428,7 @@ def check(bridge, profile, target, max_errors=500, timeout=None, gate=None):
             deadline = started + timeout
             try:
                 while True:
+                    jobs.checkpoint()
                     tx.poll()
                     if time.monotonic() >= deadline:
                         timed_out = True

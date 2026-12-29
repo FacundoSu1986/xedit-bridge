@@ -138,7 +138,15 @@ class Servidor(unittest.TestCase):
             self.assertEqual(
                 set(herramientas),
                 set(self.OPERACIONES)
-                | {"xedit_status", "xedit_job", "xedit_capabilities", "xedit_patch_details"},
+                | {
+                    "xedit_status",
+                    "xedit_job",
+                    "xedit_capabilities",
+                    "xedit_patch_details",
+                    "xedit_jobs",
+                    "xedit_cancel_job",
+                    "xedit_result",
+                },
             )
             self.assertNotIn("timeout", herramientas["xedit_status"])
             for nombre, (metodo, argumentos) in self.OPERACIONES.items():
