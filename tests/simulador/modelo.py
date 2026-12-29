@@ -725,6 +725,16 @@ class Motor:
     def f_getloadorder(self, a):
         return self.m.archivos.index(a)
 
+    def f_getloadorderfileid(self, a):
+        inicio, mascara = self.m.prefijo(a)
+        if mascara == 0xFFF:
+            return f"FE {(inicio >> 12) & 0xFFF:03X}"
+        return f"{inicio >> 24:02X}"
+
+    def f_canbeesl(self, a):
+        # En la revisión 4.1.5f se consulta exclusivamente LoadOrderFileID.IsLightSlot.
+        return self.m.prefijo(a)[1] == 0xFFF
+
     def f_getisesm(self, a):
         return a.esm
 
@@ -869,6 +879,16 @@ class Motor:
         a = r.archivo
         i = a.masters.index(r.identidad[0]) if r.identidad[0] in a.masters else len(a.masters)
         return i << 24 | r.identidad[1]
+
+    def f_fixedformid(self, r):
+        # El modelo genera solo índices válidos en la tabla de masters.
+        return self.f_formid(r)
+
+    def f_getformvcs1(self, r):
+        return 0
+
+    def f_getformvcs2(self, r):
+        return 0
 
     def f_getloadorderformid(self, r):
         return r.formid if isinstance(r, Registro) else None

@@ -655,6 +655,10 @@ var
 begin
   XB_Row(r, obj);
   obj.I['form_version'] := GetFormVersion(r);
+  obj.S['file_formid'] := IntToHex(FormID(r), 8);
+  obj.S['fixed_formid'] := IntToHex(FixedFormID(r), 8);
+  obj.S['vcs1'] := IntToHex(GetFormVCS1(r), 8);
+  obj.S['vcs2'] := IntToHex(GetFormVCS2(r), 8);
   obj.B['is_master_record'] := IsMaster(r);
   obj.B['deleted'] := GetIsDeleted(r);
   obj.B['initially_disabled'] := GetIsInitiallyDisabled(r);
@@ -970,6 +974,8 @@ def body_plugins() -> str:
       it.I['load_order'] := GetLoadOrder(f);
       it.B['esm'] := GetIsESM(f);
       it.B['light'] := GetIsESL(f);
+      it.S['file_slot'] := GetLoadOrderFileID(f);
+      it.B['light_slot'] := CanBeESL(f);
       it.I['records'] := RecordCount(f);
       it.I['masters'] := MasterCount(f);
       for j := 0 to MasterCount(f) - 1 do
@@ -988,8 +994,11 @@ def _contents(plugin: str) -> str:
     f := XB_File({plugin});
     if Assigned(f) then begin
       XB_R.S['name'] := GetFileName(f);
+      XB_R.I['load_order'] := GetLoadOrder(f);
       XB_R.B['esm'] := GetIsESM(f);
       XB_R.B['light'] := GetIsESL(f);
+      XB_R.S['file_slot'] := GetLoadOrderFileID(f);
+      XB_R.B['light_slot'] := CanBeESL(f);
       XB_R.I['records'] := RecordCount(f);
       c := ElementByIndex(f, 0);
       XB_R.S['author'] := GetElementEditValues(c, 'CNAM - Author');
@@ -1515,6 +1524,8 @@ def body_load_order() -> str:
       it.I['load_order'] := GetLoadOrder(f);
       it.B['esm'] := GetIsESM(f);
       it.B['light'] := GetIsESL(f);
+      it.S['file_slot'] := GetLoadOrderFileID(f);
+      it.B['light_slot'] := CanBeESL(f);
       it.I['records'] := RecordCount(f);
       it.I['masters'] := MasterCount(f);
       for j := 0 to MasterCount(f) - 1 do

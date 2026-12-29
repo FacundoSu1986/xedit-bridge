@@ -50,6 +50,9 @@
   "BuildRef": [
    1
   ],
+  "CanBeESL": [
+   1
+  ],
   "CanContainFormIDs": [
    1
   ],
@@ -131,6 +134,9 @@
   "FileWriteToStream": [
    3
   ],
+  "FixedFormID": [
+   1
+  ],
   "FlagValues": [
    1
   ],
@@ -155,6 +161,12 @@
   "GetFileName": [
    1
   ],
+  "GetFormVCS1": [
+   1
+  ],
+  "GetFormVCS2": [
+   1
+  ],
   "GetFormVersion": [
    1
   ],
@@ -177,6 +189,9 @@
    1
   ],
   "GetLoadOrder": [
+   1
+  ],
+  "GetLoadOrderFileID": [
    1
   ],
   "GetLoadOrderFormID": [

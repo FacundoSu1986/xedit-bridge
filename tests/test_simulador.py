@@ -151,6 +151,33 @@ class Consultas(unittest.TestCase):
         self.assertEqual(clave["formid"], "FE000802")
         self.assertEqual(self.datos("record", "FE000802")["record"][0]["edid"], "ClaveLigera")
 
+    def test_formid_en_disco_y_en_orden_de_carga_de_una_version(self):
+        ligera = self.datos("record", "Ligero.esp:802")["record"][0]
+        self.assertEqual(ligera["file_formid"], "01000802")
+        self.assertEqual(ligera["fixed_formid"], "01000802")
+        self.assertEqual(ligera["formid"], "FE000802")
+        self.assertEqual(ligera["record_key"], "Ligero.esp:000802")
+        override = self.datos("record", "IronSword")["record"][0]
+        self.assertEqual(override["file"], "Armas.esp")
+        self.assertEqual(override["file_formid"], "00012EB7")
+        self.assertEqual(override["vcs1"], "00000000")
+        self.assertEqual(override["vcs2"], "00000000")
+
+    def test_posicion_efectiva_es_distinta_del_indice_y_del_bit_esl(self):
+        for datos, clave in (
+            (self.datos("plugins"), "plugins"),
+            (self.datos("snapshot"), "load_order"),
+        ):
+            archivos = datos[clave]
+            self.assertEqual([x["file_slot"] for x in archivos], ["00", "01", "FE 000", "02"])
+            self.assertEqual([x["light_slot"] for x in archivos], [False, False, True, False])
+            self.assertEqual(archivos[-1]["load_order"], 3)
+            self.assertNotIn("can_be_esl", archivos[-1])
+        ligero = self.datos("contents", "Ligero.esp")
+        self.assertTrue(ligero["light"])
+        self.assertTrue(ligero["light_slot"])
+        self.assertEqual(ligero["file_slot"], "FE 000")
+
     def test_un_formid_ajeno_no_devuelve_otro_registro(self):
         # 01012EB7 comparte los seis dígitos locales con Skyrim.esm:012EB7.
         for ident in ("01012EB7", "02012EB7", "Armas.esp:0ABCDE", "FE0FF800"):

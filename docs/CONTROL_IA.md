@@ -34,7 +34,18 @@ Exigí `order_matches=true`. Confirmá además el perfil y la vigencia de la cop
 {"name":"xedit_resolve","arguments":{"snapshot_id":"0123456789abcdef","ident":"IronSword"}}
 ```
 
-Si `ambiguous=true`, revisá los candidatos y elegí una identidad explícita. `record_key` combina el plugin de origen del FormID con su parte local. En un ID ligero `FE` se conservan los últimos 12 bits. El ID hexadecimal de ocho cifras cambia al mover plugins.
+Si `ambiguous=true`, revisá los candidatos y elegí una identidad explícita. `record_key` combina el plugin de origen del FormID con su parte local. En un ID ligero `FE` se conservan los últimos 12 bits. El ID hexadecimal de ocho cifras puede cambiar al mover plugins.
+
+Para distinguir las numeraciones, cotejá ``xedit_plugins``, ``xedit_plugin_contents`` o ``xedit_snapshot`` con ``xedit_record``.
+
+| Campo | Interpretación |
+| --- | --- |
+| ``load_order`` | Posición de carga informada por el motor. |
+| ``file_slot`` y ``light_slot`` | Posición asignada, por ejemplo ``02`` o ``FE 000``, y si ocupa una posición ligera. |
+| ``light`` | Indicador ESL informado por ``GetIsESL``. En [esta revisión de SSEEdit](https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L1488-L1495), ``CanBeESL`` comprueba la posición ligera actual. No evalúa si es seguro convertir o compactar el plugin. |
+| ``file_formid`` y ``fixed_formid`` | Numeración interna de la versión consultada y la normalizada por xEdit. Los índices corresponden a los masters de ese archivo. |
+| ``formid`` y ``record_key`` | Numeración en la captura y clave que permite volver a resolver la identidad tras cambiar el orden. |
+| ``form_version``, ``vcs1`` y ``vcs2`` | Versión del formato y valores de control de versiones de la cabecera del registro. |
 
 En las lecturas, `ident="Skyrim.esm:012EB7"` por sí solo solicita la versión de Skyrim.esm. Para leer otra versión pasá `plugin`. Un EditorID único sin versión busca el ganador. Un override de parche parte del ganador salvo que incluyas `from`.
 

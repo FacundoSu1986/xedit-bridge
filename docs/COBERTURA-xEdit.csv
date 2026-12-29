@@ -20,7 +20,7 @@ BaseRecordID,adaptador,no,2186,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3
 BeginUpdate,adaptador,no,2121,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2121
 bscrc32,adaptador,no,2266,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2266
 BuildRef,adaptador,sí,2118,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2118
-CanBeESL,adaptador,no,2213,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2213
+CanBeESL,adaptador,sí,2213,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2213
 CanContainFormIDs,adaptador,sí,2105,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2105
 CanMoveDown,adaptador,sí,2107,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2107
 CanMoveUp,adaptador,sí,2106,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2106
@@ -106,7 +106,7 @@ FilterSignatures,"host, asignación",no,594,https://github.com/TES5Edit/TES5Edit
 FilterUnnecessaryPersistent,"host, asignación",no,614,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptHost.pas#L614
 FilterVWD,"host, asignación",no,638,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptHost.pas#L638
 FindChildGroup,adaptador,no,2202,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2202
-FixedFormID,adaptador,no,2156,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2156
+FixedFormID,adaptador,sí,2156,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2156
 FlagValues,adaptador,sí,2089,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2089
 FlattenBlocks,"host, asignación",no,658,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptHost.pas#L658
 FlattenCellChilds,"host, asignación",no,662,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptHost.pas#L662
@@ -125,8 +125,8 @@ GetElementNativeValues,adaptador,no,2131,https://github.com/TES5Edit/TES5Edit/bl
 GetElementState,adaptador,no,2116,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2116
 GetFile,adaptador,sí,2098,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2098
 GetFileName,adaptador,sí,2205,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2205
-GetFormVCS1,adaptador,no,2169,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2169
-GetFormVCS2,adaptador,no,2171,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2171
+GetFormVCS1,adaptador,sí,2169,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2169
+GetFormVCS2,adaptador,sí,2171,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2171
 GetFormVersion,adaptador,sí,2167,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2167
 GetGridCell,adaptador,no,2193,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2193
 GetIsDeleted,adaptador,sí,2159,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2159
@@ -136,7 +136,7 @@ GetIsInitiallyDisabled,adaptador,sí,2161,https://github.com/TES5Edit/TES5Edit/b
 GetIsPersistent,adaptador,sí,2163,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2163
 GetIsVisibleWhenDistant,adaptador,sí,2165,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2165
 GetLoadOrder,adaptador,sí,2207,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2207
-GetLoadOrderFileID,adaptador,no,2206,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2206
+GetLoadOrderFileID,adaptador,sí,2206,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2206
 GetLoadOrderFormID,adaptador,sí,2157,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2157
 GetMasters,adaptador,no,2223,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2223
 GetNativeValue,adaptador,sí,2095,https://github.com/TES5Edit/TES5Edit/blob/f5c00f3fa3ee39511185515802647246c807f759/xEdit/JvI/xejviScriptAdapter.pas#L2095
