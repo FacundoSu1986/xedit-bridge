@@ -997,6 +997,38 @@ class Motor:
             e = e.padre
         return " \\ ".join(reversed(partes))
 
+    def f_shortname(self, e):
+        return self.f_name(e)
+
+    f_basename = f_shortname
+    f_displayname = f_shortname
+    f_pathname = f_path
+
+    def f_fullpath(self, e):
+        return e.dueno.archivo.nombre + " \\ " + self.f_path(e)
+
+    def f_indexedpath(self, e, incluir_archivo):
+        partes = []
+        while e.padre is not None:
+            partes.append(f"[{e.padre.hijos.index(e)}]")
+            e = e.padre
+        return "\\".join(reversed(partes))
+
+    def f_getsummary(self, e):
+        return e.texto()
+
+    def f_elementtypeastext(self, e):
+        return {"valor": "etValue", "registro": "etMainRecord", "lista": "etSubRecordArray"}.get(
+            e.d.clase, "etStruct"
+        )
+
+    def f_assigntemplatecount(self, e, indice):
+        return int(indice == ALTO and e.d.clase == "lista" and not e.d.firma)
+
+    def f_assigntemplatebyindex(self, e, indice, k):
+        plantilla = e.d.entrada if 0 <= k < self.f_assigntemplatecount(e, indice) else None
+        return {"r": self.ref(plantilla)}
+
     def f_issorted(self, e):
         return bool(e.d.ordenada)
 
@@ -1092,7 +1124,7 @@ class Motor:
 
     def f_elementassign(self, e, indice, otro, _clave):
         self._editable(e)
-        if indice == ALTO and otro is None:
+        if indice == ALTO and (otro is None or otro is e.d.entrada):
             return {"r": self.ref(e.nueva() if e.d.clase == "lista" else None)}
         if indice == BAJO:
             faltan = {r[0] for r in otro.referencias()} - {e.dueno.archivo.nombre}

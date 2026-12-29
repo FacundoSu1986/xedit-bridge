@@ -34,6 +34,15 @@
    3,
    4
   ],
+  "AssignTemplateByIndex": [
+   3
+  ],
+  "AssignTemplateCount": [
+   2
+  ],
+  "BaseName": [
+   1
+  ],
   "BaseRecord": [
    1
   ],
@@ -73,6 +82,9 @@
   "DefTypeAsText": [
    1
   ],
+  "DisplayName": [
+   1
+  ],
   "EditorID": [
    1
   ],
@@ -92,6 +104,9 @@
    2
   ],
   "ElementType": [
+   1
+  ],
+  "ElementTypeAsText": [
    1
   ],
   "EnumValues": [
@@ -119,6 +134,9 @@
    1
   ],
   "FormID": [
+   1
+  ],
+  "FullPath": [
    1
   ],
   "GetContainer": [
@@ -169,6 +187,9 @@
   "GetRecordDefNames": [
    1
   ],
+  "GetSummary": [
+   1
+  ],
   "GroupBySignature": [
    2
   ],
@@ -176,6 +197,9 @@
    1
   ],
   "HasMaster": [
+   2
+  ],
+  "IndexedPath": [
    2
   ],
   "IsEditable": [
@@ -223,6 +247,9 @@
   "Path": [
    1
   ],
+  "PathName": [
+   1
+  ],
   "RecordByEditorID": [
    2
   ],
@@ -267,6 +294,9 @@
   ],
   "SetElementEditValues": [
    3
+  ],
+  "ShortName": [
+   1
   ],
   "Signature": [
    1

@@ -39,6 +39,16 @@ class Contrato(unittest.TestCase):
             with self.subTest(edicion=edicion), self.assertRaises(authoring.PlanError):
                 authoring.compile_plan(plan({"record": DIALOGO, "edits": [edicion]}))
 
+    def test_eleccion_de_plantilla_limitada_al_alta_de_una_entrada(self):
+        for edicion in [
+            {"path": "FULL", "value": "Otro", "template": "Item"},
+            {"action": "add", "path": "Items", "value": "a", "template": ""},
+            {"action": "add", "path": "Items", "value": "a", "template": False},
+            {"action": "add", "path": "Items", "value": "a", "template": " \n "},
+        ]:
+            with self.subTest(edicion=edicion), self.assertRaises(authoring.PlanError):
+                authoring.compile_plan(plan({"record": DIALOGO, "edits": [edicion]}))
+
     def test_no_se_autoriza_un_cambio_en_el_padre_de_un_subcampo(self):
         registro = authoring.compile_plan(plan(cambio()))["records"][0]
         self.assertFalse(authoring._planned("DATA - Game Data", registro))
@@ -78,6 +88,35 @@ class Listas(unittest.TestCase):
         self.assertEqual(r["ok"], ok, r.get("errors"))
         self.assertFalse(self.destino.exists())
         return r
+
+    def test_la_inspeccion_recupera_nombres_y_rutas_para_cotejar_con_la_ventana(self):
+        api = ops.Ops(self.cfg)
+        r = api.element("IronSword", r"DATA\Damage")
+        self.assertTrue(r.ok, r.errors)
+        self.assertEqual(r.data["name"], "Damage")
+        self.assertRegex(r.data["indexed_path"], r"^\[\d+\]\\\[\d+\]$")
+        self.assertEqual(api.element("IronSword", r.data["indexed_path"]).data["value"], "9")
+        self.assertIn("Armas.esp", r.data["full_path"])
+        self.assertEqual(r.data["element_type"], "etValue")
+        self.assertNotIn("add_templates", r.data)
+
+    def test_plantilla_de_la_lista_elegida_antes_de_asignar_campos(self):
+        api = ops.Ops(self.cfg)
+        r = api.schema(ident="LItemSword", path=NIVELES)
+        self.assertTrue(r.ok, r.errors)
+        self.assertEqual(r.data["add_templates"], ["Leveled List Entry"])
+        nuevo = {
+            "action": "add",
+            "path": NIVELES,
+            "template": r.data["add_templates"][0],
+            "fields": {r"LVLO\Count": 1, r"LVLO\Level": 23, r"LVLO\Reference": "Skyrim.esm:012EB7"},
+        }
+        creado = self.aplicar("LItemSword", nuevo)
+        self.assertTrue(any(c["after"] == "23" for c in creado["records"][0]["changes"]))
+        self.aplicar("LItemSword", {**nuevo, "template": "Otro tipo"}, False)
+        with patch.object(Motor, "f_assigntemplatecount", return_value=2):
+            self.aplicar("LItemSword", nuevo, False)
+            self.aplicar("LItemSword", {k: v for k, v in nuevo.items() if k != "template"}, False)
 
     def test_mover_en_ambos_sentidos_respeta_el_orden_al_reabrir(self):
         for origen, destino, esperado in [

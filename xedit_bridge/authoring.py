@@ -187,6 +187,7 @@ def _edit(raw: Any, where: str, keys: set[str], own: dict | None) -> dict[str, A
         "combine_counts",
         "index",
         "to_index",
+        "template",
     )
     item = _known(raw, where, allowed)
     action = item.get("action", "set")
@@ -234,6 +235,15 @@ def _edit(raw: Any, where: str, keys: set[str], own: dict | None) -> dict[str, A
             )
         used |= {"on", "off"}
     elif action == "add":
+        if "template" in item:
+            selected = _string(item["template"], where + ".template", ops.MAX_PATH)
+            _need(
+                bool(selected.strip()) and not any(c in selected for c in "\n\r\t"),
+                where,
+                "invalid template name",
+            )
+            out["template"] = selected
+            used.add("template")
         unique = item.get(
             "unique", segs[-1].casefold() in ("leveled list entries", "kwda", "kwda - keywords")
         )
@@ -599,6 +609,8 @@ def _check_edits(record: dict, result: dict) -> list[str]:
         if edit["action"] != got.get("action") or edit["path"] != got.get("path"):
             errors.append(f"{where}: mismatched edit result")
             continue
+        if "template" in edit and got.get("template") != edit["template"]:
+            errors.append(f"{where}: unverified list template")
         if "expected" in edit and got.get("before") != edit["expected"]:
             errors.append(f"{where}: precondition was not verified")
         if "index" in edit:

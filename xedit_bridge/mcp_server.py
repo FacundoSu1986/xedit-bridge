@@ -349,6 +349,12 @@ _EDIT = {
             "type": "boolean",
             "description": "Only remove by ref. Opt in to deleting multiple matching entries.",
         },
+        "template": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "description": "For add on an existing list, use an exact name from add_templates in xedit_element. Required when several templates are offered.",
+        },
         "unique": {
             "type": "boolean",
             "description": "Avoid duplicate entries when adding keywords or leveled items.",

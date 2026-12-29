@@ -374,6 +374,40 @@ begin
   Result := (t = etSubRecordArray) or (t = etArray) or (DefType(e) = dtArray);
 end;
 
+{ Datos de la vista de xEdit. IndexedPath(False) parte del registro.
+  Para las listas se consultan las mismas plantillas que usa el menu Add. }
+procedure XB_DescribeElement(el: IInterface; obj: TJsonObject);
+var
+  i, n: Integer;
+  tpl: IInterface;
+  names: TJsonArray;
+begin
+  obj.S['name'] := Name(el);
+  obj.S['short_name'] := ShortName(el);
+  obj.S['base_name'] := BaseName(el);
+  obj.S['display_name'] := DisplayName(el);
+  obj.S['engine_path'] := Path(el);
+  obj.S['path_name'] := PathName(el);
+  obj.S['full_path'] := FullPath(el);
+  obj.S['indexed_path'] := IndexedPath(el, False);
+  obj.S['element_type'] := ElementTypeAsText(el);
+  obj.S['summary'] := GetSummary(el);
+  if not XB_IsList(el) then Exit;
+  n := AssignTemplateCount(el, HighInteger);
+  if (n < 0) or (n > 256) then begin
+    XB_Fail('unexpected list template count');
+    Exit;
+  end;
+  names := obj.A['add_templates'];
+  for i := 0 to n - 1 do begin
+    tpl := AssignTemplateByIndex(el, HighInteger, i);
+    if Assigned(tpl) then
+      names.Add(Name(tpl))
+    else
+      XB_Fail('missing list template');
+  end;
+end;
+
 { Segmento de ruta que ElementByPath vuelve a resolver al mismo elemento. En una lista
   el nombre siempre daria la primera entrada, asi que se usa la posicion. }
 function XB_Seg(parent, c: IInterface; i: Integer; isList: Boolean): string;
@@ -1265,6 +1299,7 @@ def _element(find: str, path: str, offset: str, end: str) -> str:
         el := ElementByPath(r, s);
       XB_R.B['exists'] := Assigned(el);
       if Assigned(el) then begin
+        XB_DescribeElement(el, XB_R);
         XB_R.S['value'] := GetEditValue(el);
         XB_R.S['type'] := DefTypeAsText(el);
         XB_R.B['is_list'] := XB_IsList(el);
@@ -1272,16 +1307,19 @@ def _element(find: str, path: str, offset: str, end: str) -> str:
         XB_R.B['can_contain_formids'] := CanContainFormIDs(el);
         XB_R.B['editable_in_snapshot'] := IsEditable(el);
         sl := TStringList.Create;
-        sl.Text := EnumValues(el);
-        for i := 0 to sl.Count - 1 do
-          if sl[i] <> '' then XB_R.A['options'].Add(sl[i]);
-        sl.Text := FlagValues(el);
-        v := GetEditValue(el);
-        for i := 0 to sl.Count - 1 do begin
-          XB_R.A['flags'].Add(sl[i]);
-          if Copy(v, i + 1, 1) = '1' then XB_R.A['flags_on'].Add(sl[i]);
+        try
+          sl.Text := EnumValues(el);
+          for i := 0 to sl.Count - 1 do
+            if sl[i] <> '' then XB_R.A['options'].Add(sl[i]);
+          sl.Text := FlagValues(el);
+          v := GetEditValue(el);
+          for i := 0 to sl.Count - 1 do begin
+            XB_R.A['flags'].Add(sl[i]);
+            if Copy(v, i + 1, 1) = '1' then XB_R.A['flags_on'].Add(sl[i]);
+          end;
+        finally
+          sl.Free;
         end;
-        sl.Free;
         t := LinksTo(el);
         if Assigned(t) then begin
           it := XB_R.O['links_to'];

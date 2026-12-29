@@ -412,9 +412,9 @@ end;
 
 procedure XA_AddEntry(rec: IInterface; ed, rep: TJsonObject);
 var
-  arr, en, t, el: IInterface;
+  arr, en, t, el, tpl: IInterface;
   existed: Boolean;
-  i, n: Integer;
+  i, n, templateCount: Integer;
   fs: TJsonArray;
   sub: TJsonObject;
 begin
@@ -423,6 +423,44 @@ begin
   if not Assigned(arr) then
     Exit;
   n := ElementCount(arr);
+  if not XB_IsList(arr) then begin
+    XA_Fail('add requires a list');
+    Exit;
+  end;
+  tpl := nil;
+  templateCount := AssignTemplateCount(arr, HighInteger);
+  if (templateCount < 0) or (templateCount > 256) then begin
+    XA_Fail('unexpected list template count');
+    Exit;
+  end;
+  if ed.Contains('template') then begin
+    if not existed then begin
+      XA_Fail('template selection requires an existing list');
+      Exit;
+    end;
+    for i := 0 to templateCount - 1 do begin
+      t := AssignTemplateByIndex(arr, HighInteger, i);
+      if not Assigned(t) then begin
+        XA_Fail('missing list template');
+        Exit;
+      end;
+      if Name(t) = ed.S['template'] then begin
+        if Assigned(tpl) then begin
+          XA_Fail('ambiguous list template');
+          Exit;
+        end;
+        tpl := t;
+      end;
+    end;
+    if not Assigned(tpl) then begin
+      XA_Fail('unknown list template');
+      Exit;
+    end;
+    rep.S['template'] := Name(tpl);
+  end else if templateCount > 1 then begin
+    XA_Fail('select a template from add_templates');
+    Exit;
+  end;
   if existed and ed.B['unique'] and ed.Contains('ref') then begin
     t := XA_Find(ed.O['ref']);
     if not Assigned(t) then
@@ -439,7 +477,7 @@ begin
   if (not existed) and (n > 0) then
     en := ElementByIndex(arr, n - 1)
   else begin
-    en := ElementAssign(arr, HighInteger, nil, False);
+    en := ElementAssign(arr, HighInteger, tpl, False);
     if (not Assigned(en)) or (ElementCount(arr) <> n + 1) then begin
       XA_Fail('this element is not a list that accepts new entries');
       Exit;
