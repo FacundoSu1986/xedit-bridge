@@ -391,6 +391,7 @@ begin
   obj.S['full_path'] := FullPath(el);
   obj.S['indexed_path'] := IndexedPath(el, False);
   obj.S['element_type'] := ElementTypeAsText(el);
+  obj.S['element_signature'] := Signature(el);
   obj.S['summary'] := GetSummary(el);
   if not XB_IsList(el) then Exit;
   n := AssignTemplateCount(el, HighInteger);

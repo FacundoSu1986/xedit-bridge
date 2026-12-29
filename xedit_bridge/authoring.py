@@ -51,7 +51,7 @@ MAX_EDITS = 2000
 MAX_NODES = 20_000
 MAX_VALUE = 8192
 
-ACTIONS = ("set", "flags", "add", "remove", "move", "copy")
+ACTIONS = ("set", "flags", "add", "remove", "move", "copy", "default")
 OPS = ("override", "copy", "new")
 #: Registros que necesitan una celda, un mundo o un diálogo contenedor: el motor no los
 #: puede crear sueltos. Sí se pueden copiar o modificar a partir de uno existente.
@@ -214,13 +214,15 @@ def _edit(raw: Any, where: str, keys: set[str], own: dict | None) -> dict[str, A
         used.add("expected_ref")
     if "expected" in item:
         _need(
-            action in ("set", "copy", "flags", "remove"),
+            action in ("set", "copy", "flags", "remove", "default"),
             where,
             "expected requires an existing field",
         )
         out["expected"] = _string(item["expected"], where + ".expected", MAX_VALUE)
         used.add("expected")
-    if action == "set":
+    if action == "default":
+        _need("expected" in item, where, "default requires the existing value in expected")
+    elif action == "set":
         if "text" in item:
             out.update(value=_string(item["text"], where + ".text", MAX_VALUE), text_only=True)
             used.add("text")
@@ -428,7 +430,7 @@ def compile_plan(plan: Any) -> dict[str, Any]:
                     where,
                     "combine_counts only applies to new recipes",
                 )
-            if edit["action"] == "set":
+            if edit["action"] in ("set", "default"):
                 path = tuple(seg.strip().casefold() for seg in edit["segs"])
                 _need(path not in assigned, where, "duplicate set for " + edit["path"])
                 assigned.add(path)
@@ -634,7 +636,11 @@ def _check_edits(record: dict, result: dict) -> list[str]:
                 or (edit["action"] == "move" and got.get("to_index") != edit["to_index"])
             ):
                 errors.append(f"{where}: unverified list operation")
-        if edit["action"] in ("set", "copy", "flags", "remove", "move"):
+        if edit["action"] == "default" and (
+            "after" not in got or got["after"] == got.get("before")
+        ):
+            errors.append(f"{where}: default did not change the field")
+        if edit["action"] in ("set", "copy", "flags", "remove", "move", "default"):
             path = tuple(part.strip().casefold() for part in got.get("resolved", "").split("\\"))
             if not path[0] or any(previous[: len(path)] == path for previous in resolved):
                 errors.append(

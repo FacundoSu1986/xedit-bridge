@@ -757,6 +757,24 @@ begin
       Exit;
     end;
   end;
+  if a = 'default' then begin
+    if not ed.Contains('expected') then begin
+      XA_Fail('default requires the previous edit value');
+      Exit;
+    end;
+    el := XA_Resolve(rec, ed.A['segs'], False);
+    if not Assigned(el) then Exit;
+    if (ElementCount(el) > 0) or XB_IsList(el) or CanContainFormIDs(el) or
+        (FlagValues(el) <> '') or (Signature(el) = 'EDID') then begin
+      XA_Fail('default requires a scalar field without flags or references');
+      Exit;
+    end;
+    rep.S['resolved'] := Path(el);
+    SetToDefault(el);
+    rep.S['after'] := GetEditValue(el);
+    if Check(el) <> '' then XA_Fail('default value is not valid for this field');
+    Exit;
+  end;
   if ed.Contains('expected_ref') then begin
     el := ElementByPath(rec, ed.S['path']);
     if not Assigned(el) then begin

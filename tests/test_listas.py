@@ -89,11 +89,26 @@ class Listas(unittest.TestCase):
         self.assertFalse(self.destino.exists())
         return r
 
+    def test_valor_por_defecto_requiere_un_campo_existente_y_el_valor_revisado(self):
+        pedido = {"path": r"DATA\Damage", "action": "default", "expected": "9"}
+        r = self.aplicar("IronSword", pedido)
+        self.assertEqual(r["records"][0]["changes"][0]["after"], "0")
+        self.aplicar("IronSword", {**pedido, "expected": "7"}, False)
+        self.aplicar("IronSword", {**pedido, "path": "DATA", "expected": ""}, False)
+        self.aplicar("IronSword", {**pedido, "path": "DESC", "expected": ""}, False)
+        with patch.object(Motor, "f_settodefault", return_value=None):
+            self.aplicar("IronSword", pedido, False)
+        with self.assertRaises(authoring.PlanError):
+            authoring.compile_plan(
+                plan({"record": "IronSword", "edits": [{"action": "default", "path": "FULL"}]})
+            )
+
     def test_la_inspeccion_recupera_nombres_y_rutas_para_cotejar_con_la_ventana(self):
         api = ops.Ops(self.cfg)
         r = api.element("IronSword", r"DATA\Damage")
         self.assertTrue(r.ok, r.errors)
         self.assertEqual(r.data["name"], "Damage")
+        self.assertEqual(api.element("IronSword", "DATA").data["element_signature"], "DATA")
         self.assertRegex(r.data["indexed_path"], r"^\[\d+\]\\\[\d+\]$")
         self.assertEqual(api.element("IronSword", r.data["indexed_path"]).data["value"], "9")
         self.assertIn("Armas.esp", r.data["full_path"])

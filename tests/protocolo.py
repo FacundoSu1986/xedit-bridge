@@ -301,6 +301,19 @@ async def sesion(escritura):
         assert rec["record"][0]["file"] == "Skyrim.esm"
         element = await pedir("element", {**ident, "plugin": "Armas.esp", "path": DANO})
         assert element["value"] == "9"
+        defaults = await pedir(
+            "patch_preview",
+            {
+                "name": "Valores",
+                "records": [
+                    {
+                        "record": "IronSword",
+                        "edits": [{"action": "default", "path": DANO, "expected": "9"}],
+                    }
+                ],
+            },
+        )
+        assert defaults["records"][0]["changes"][0]["after"] == "0"
         cofre = (await pedir("references", ident))["references"][0]
         assert cofre["edid"] == "Cofre"
         campos = (await pedir("record", {"ident": cofre["record_key"]}))["record"][0]["tree"]

@@ -308,6 +308,7 @@ _EDIT = {
             "keywords, 'fields' for structured ones such as leveled list entries). "
             "remove: delete the element or select an entry with ref or index. "
             "move: move a list entry from index to to_index, if the engine permits manual ordering. "
+            "default: reset one existing scalar to xEdit's default (requires expected). "
             "copy: copy the element from another plugin's version ('from') or 'record'.",
         },
         "path": {"type": "string", "description": "exactly as listed by xedit_record"},

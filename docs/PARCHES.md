@@ -92,6 +92,7 @@ py -3.11 -I -S -B bridge.py patch plan.json
 | `action` | Qué hace | Ejemplo |
 | --- | --- | --- |
 | `set` (por defecto) | Escribe un valor o una referencia. | `{"path": "DNAM - Data\\Speed", "value": 1.1}` |
+| `default` | Restablece un campo escalar existente si su valor actual coincide con `expected`. | `{"action":"default","path":"DATA - Game Data\\Damage","expected":"9"}` |
 | `flags` | Activa o desactiva opciones y conserva las demás. | `{"action": "flags", "path": "DNAM - Data\\Flags", "on": ["Non-playable"]}` |
 | `add` | Agrega una entrada a una lista. | `{"action": "add", "path": "KWDA - Keywords", "ref": "WeapMaterialIron"}` |
 | `remove` | Quita un elemento, o la entrada que apunta a un registro. | `{"action": "remove", "path": "KWDA - Keywords", "ref": "VendorItemWeapon"}` |

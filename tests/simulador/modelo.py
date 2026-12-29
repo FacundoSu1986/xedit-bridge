@@ -1124,6 +1124,12 @@ class Motor:
             return {"r": self.ref(e.archivo.nuevo(e.firma) if e.firma == nombre[:4] else None)}
         return {"r": self.ref(e.agregar(nombre))}
 
+    def f_settodefault(self, e):
+        self._editable(e)
+        if e.d.clase != "valor":
+            raise ErrorMotor("not a scalar")
+        e.v = Elemento(e.d, e.padre, e.dueno, vacio=True).v
+
     def f_elementassign(self, e, indice, otro, _clave):
         self._editable(e)
         if indice == ALTO and (otro is None or otro is e.d.entrada):
