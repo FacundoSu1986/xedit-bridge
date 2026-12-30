@@ -176,6 +176,11 @@ class PatchTransaction:
                 f"Staging differs from its manifest: missing={sorted(missing)} "
                 f"unexpected={sorted(extras)}"
             )
+        for extra in listed - expected:
+            candidate = data / extra
+            physical(candidate)
+            if not candidate.is_file() or candidate.stat().st_nlink != 1:
+                raise IntegrityChanged(f"Unexpected shared or invalid patch output: {extra}")
         for name, entry in declared.items():
             path = data / name
             physical(path)

@@ -89,6 +89,16 @@ COMANDOS_DE_CONSOLA = {
     "record",
     "mcp",
     "selftest",
+    "scan",
+    "schema",
+    "resolve",
+    "compare",
+    "batch-read",
+    "list-cycles",
+    "verify-patch",
+    "dependencies",
+    "snapshot-diff",
+    "capabilities",
     "clean",
     "conflict",
     "conflicts",
@@ -106,6 +116,11 @@ COMANDOS_DE_CONSOLA = {
     # que ejecuta la persona en su consola.
     "enable-ai",
     "disable-ai",
+    "enable-refresh",
+    "disable-refresh",
+    "preview-info",
+    "approve-preview",
+    "recover-publication",
     "patch",
     # Repite la última captura en la copia privada.
     "refresh-snapshot",
@@ -113,7 +128,28 @@ COMANDOS_DE_CONSOLA = {
 
 HERRAMIENTAS_MCP = {
     "xedit_status",
+    "xedit_capabilities",
+    "xedit_schema",
+    "xedit_resolve",
+    "xedit_compare",
+    "xedit_snapshot_diff",
+    "xedit_dependencies",
+    "xedit_batch_read",
+    "xedit_scan",
+    "xedit_merge",
+    "xedit_redirect",
+    "xedit_recipe",
+    "xedit_translate",
+    "xedit_leveled_list",
+    "xedit_list_cycles",
+    "xedit_verify_patch",
+    "xedit_patch_preview",
+    "xedit_patch_details",
     "xedit_job",
+    "xedit_session",
+    "xedit_jobs",
+    "xedit_cancel_job",
+    "xedit_result",
     "xedit_plugin_contents",
     "xedit_element",
     "xedit_references",
@@ -128,7 +164,7 @@ HERRAMIENTAS_MCP = {
 }
 
 #: Ausentes de fábrica; aparecen solo si la persona las habilita.
-HERRAMIENTAS_HABILITABLES = {"xedit_patch_preview", "xedit_patch_create", "xedit_refresh"}
+HERRAMIENTAS_HABILITABLES = {"xedit_patch_commit", "xedit_patch_create", "xedit_refresh"}
 
 #: No existen nunca: ejecutar código o modificar plugins ajenos.
 HERRAMIENTAS_PROHIBIDAS = [
@@ -148,7 +184,20 @@ def comandos_de_consola(parser):
 
 def comprobar_mcp_solo_lectura(test, server):
     test.assertEqual({t["name"] for t in server.tools()}, HERRAMIENTAS_MCP)
-    test.assertTrue(all(t["annotations"]["readOnlyHint"] for t in server.tools()))
+    test.assertEqual(
+        {t["name"] for t in server.tools() if not t["annotations"]["readOnlyHint"]},
+        {
+            "xedit_patch_preview",
+            "xedit_cancel_job",
+            "xedit_session",
+            "xedit_merge",
+            "xedit_redirect",
+            "xedit_recipe",
+            "xedit_translate",
+            "xedit_leveled_list",
+        },
+    )
+    test.assertFalse(any(t["annotations"]["destructiveHint"] for t in server.tools()))
     for name in HERRAMIENTAS_PROHIBIDAS:
         with test.assertRaises(ValueError):
             server.dispatch(name, {})

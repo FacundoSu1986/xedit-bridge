@@ -82,7 +82,7 @@ begin
   if o.S['kind'] = 'formid' then
     Result := XB_RecAny(f, o.S['value'])
   else
-    Result := XB_RecByEdidAny(f, o.S['value']);
+    Result := XB_RecByEdid(f, o.S['value']);
   { Con 8 digitos el numero es del orden de carga: si no corresponde al plugin
     nombrado, el registro encontrado es otro. }
   if Assigned(Result) and (Length(XB_HexBody(o.S['value'])) = 8) and (o.S['kind'] = 'formid') then
@@ -166,7 +166,13 @@ var
   s: string;
 begin
   if ref.B['null'] then begin
+    if (not CanContainFormIDs(el)) or (ElementCount(el) > 0) then begin
+      XA_Fail('null is only valid for a record reference');
+      Exit;
+    end;
     SetEditValue(el, '00000000');
+    if Assigned(LinksTo(el)) or (GetNativeValue(el) <> 0) or (Check(el) <> '') then
+      XA_Fail('this field does not accept a null reference');
     rep.S['after'] := GetEditValue(el);
     Exit;
   end;
@@ -241,6 +247,7 @@ begin
     Exit;
   end;
   opts := EnumValues(el);
+  rep.S['type'] := DefTypeAsText(el);
   if opts <> '' then
     if (XA_LineIndex(opts, v) < 0) and not XA_IsNumber(v) then begin
       XA_Fail('invalid option "' + v + '". Options: ' + XA_OneLine(opts));
@@ -251,6 +258,14 @@ begin
     Exit;
   end;
   SetEditValue(el, v);
+  if opts <> '' then begin
+    rep.B['enum'] := True;
+    if XA_IsNumber(v) then begin
+      rep.S['native'] := IntToStr(GetNativeValue(el));
+      if XA_LineIndex(opts, GetEditValue(el)) < 0 then
+        XA_Fail('numeric enum value is not a valid option');
+    end;
+  end;
   rep.S['after'] := GetEditValue(el);
   s := Check(el);
   if s <> '' then
@@ -319,17 +334,87 @@ end;
 
 procedure XA_Set(el: IInterface; ed, rep: TJsonObject);
 begin
+  rep.S['path'] := ed.S['path'];
+  if ed.B['text_only'] then
+    if (DefTypeAsText(el) <> 'dtString') and (DefTypeAsText(el) <> 'dtLString') and
+       (DefTypeAsText(el) <> 'dtLenString') then begin
+      XA_Fail('translation only accepts a text field');
+      Exit;
+    end;
   if ed.Contains('ref') then
     XA_SetRef(el, ed.O['ref'], rep)
   else
     XA_SetValue(el, ed.S['value'], rep);
 end;
 
+{ Comparar valores ya resueltos por el motor, incluidos nivel, item y cantidad.
+  Variantes del mismo item con distinto nivel no son duplicados. }
+function XA_SameEntry(left, right: IInterface; depth: Integer): Boolean;
+var
+  i, n: Integer;
+begin
+  Result := False;
+  if depth > 32 then Exit;
+  n := ElementCount(left);
+  if n <> ElementCount(right) then Exit;
+  if DefTypeAsText(left) <> DefTypeAsText(right) then Exit;
+  if n = 0 then begin
+    Result := GetEditValue(left) = GetEditValue(right);
+    Exit;
+  end;
+  for i := 0 to n - 1 do begin
+    if XB_Seg(left, ElementByIndex(left, i), i, XB_IsList(left)) <>
+        XB_Seg(right, ElementByIndex(right, i), i, XB_IsList(right)) then Exit;
+    if not XA_SameEntry(ElementByIndex(left, i), ElementByIndex(right, i), depth + 1) then Exit;
+  end;
+  Result := True;
+end;
+
+{ Identificadores escritos de distinta forma pueden ser el mismo ingrediente. }
+procedure XA_CombineCounts(arr, entry: IInterface; rep: TJsonObject);
+var
+  other, wanted, linked, count: IInterface;
+  i, n, added, old: Integer;
+begin
+  wanted := LinksTo(ElementByPath(entry, 'CNTO\Item'));
+  if not Assigned(wanted) then begin
+    XA_Fail('recipe ingredient not found');
+    Exit;
+  end;
+  added := GetNativeValue(ElementByPath(entry, 'CNTO\Count'));
+  n := ElementCount(arr);
+  for i := 0 to n - 1 do begin
+    other := ElementByIndex(arr, i);
+    if not Equals(other,entry) then begin
+      linked := LinksTo(ElementByPath(other, 'CNTO\Item'));
+      if Assigned(linked) then
+        if GetLoadOrderFormID(linked) = GetLoadOrderFormID(wanted) then begin
+          if ElementExists(other, 'COED') then begin
+            XA_Fail('cannot combine a recipe ingredient with extra ownership data');
+            Exit;
+          end;
+          count := ElementByPath(other, 'CNTO\Count');
+          old := GetNativeValue(count);
+          if (old <= 0) or (added <= 0) or (old > HighInteger - added) then begin
+            XA_Fail('ingredient quantity outside positive int32 range');
+            Exit;
+          end;
+          RemoveElement(arr, entry);
+          SetEditValue(count,IntToStr(old + added));
+          if (ElementCount(arr) <> n - 1) or (GetNativeValue(count) <> old + added) then
+            XA_Fail('engine did not preserve the combined quantity');
+          rep.S['note'] := 'combined ingredient count ' + IntToStr(old + added);
+          Exit;
+        end;
+    end;
+  end;
+end;
+
 procedure XA_AddEntry(rec: IInterface; ed, rep: TJsonObject);
 var
-  arr, en, t, el: IInterface;
+  arr, en, t, el, tpl: IInterface;
   existed: Boolean;
-  i, n: Integer;
+  i, n, templateCount: Integer;
   fs: TJsonArray;
   sub: TJsonObject;
 begin
@@ -338,7 +423,45 @@ begin
   if not Assigned(arr) then
     Exit;
   n := ElementCount(arr);
-  if existed and ed.Contains('ref') then begin
+  if not XB_IsList(arr) then begin
+    XA_Fail('add requires a list');
+    Exit;
+  end;
+  tpl := nil;
+  templateCount := AssignTemplateCount(arr, HighInteger);
+  if (templateCount < 0) or (templateCount > 256) then begin
+    XA_Fail('unexpected list template count');
+    Exit;
+  end;
+  if ed.Contains('template') then begin
+    if not existed then begin
+      XA_Fail('template selection requires an existing list');
+      Exit;
+    end;
+    for i := 0 to templateCount - 1 do begin
+      t := AssignTemplateByIndex(arr, HighInteger, i);
+      if not Assigned(t) then begin
+        XA_Fail('missing list template');
+        Exit;
+      end;
+      if Name(t) = ed.S['template'] then begin
+        if Assigned(tpl) then begin
+          XA_Fail('ambiguous list template');
+          Exit;
+        end;
+        tpl := t;
+      end;
+    end;
+    if not Assigned(tpl) then begin
+      XA_Fail('unknown list template');
+      Exit;
+    end;
+    rep.S['template'] := Name(tpl);
+  end else if templateCount > 1 then begin
+    XA_Fail('select a template from add_templates');
+    Exit;
+  end;
+  if existed and ed.B['unique'] and ed.Contains('ref') then begin
     t := XA_Find(ed.O['ref']);
     if not Assigned(t) then
       Exit;
@@ -354,7 +477,7 @@ begin
   if (not existed) and (n > 0) then
     en := ElementByIndex(arr, n - 1)
   else begin
-    en := ElementAssign(arr, HighInteger, nil, False);
+    en := ElementAssign(arr, HighInteger, tpl, False);
     if (not Assigned(en)) or (ElementCount(arr) <> n + 1) then begin
       XA_Fail('this element is not a list that accepts new entries');
       Exit;
@@ -370,6 +493,91 @@ begin
     end;
   end else
     XA_Set(en, ed, rep);
+  if existed and ed.B['combine_counts'] then begin
+    if XB_R.B['ok'] then XA_CombineCounts(arr, en, rep);
+    Exit;
+  end;
+  if existed and ed.B['unique'] then
+    for i := 0 to ElementCount(arr) - 1 do begin
+      el := ElementByIndex(arr, i);
+      if not Equals(el, en) then
+        if XA_SameEntry(el, en, 0) then begin
+          RemoveElement(arr,en);
+          if ElementCount(arr) <> n then XA_Fail('could not discard duplicate list entry');
+          rep.S['note'] := 'already present';
+          Exit;
+        end;
+    end;
+end;
+
+{ Indices de base cero en el estado que dejan las ediciones anteriores. }
+procedure XA_ByIndex(rec: IInterface; ed, rep: TJsonObject);
+var
+  arr, entry: IInterface;
+  pos, dest, n: Integer;
+begin
+  arr := XA_Resolve(rec, ed.A['segs'], False);
+  if not Assigned(arr) then Exit;
+  if not XB_IsList(arr) then begin
+    XA_Fail('an indexed edit requires a list');
+    Exit;
+  end;
+  pos := ed.I['index'];
+  n := ElementCount(arr);
+  if (pos < 0) or (pos >= n) then begin
+    XA_Fail('entry index out of range');
+    Exit;
+  end;
+  entry := ElementByIndex(arr, pos);
+  rep.S['resolved'] := Path(arr);
+  rep.I['index'] := pos;
+  rep.S['before'] := GetEditValue(entry);
+  if ed.Contains('expected') then
+    if ed.S['expected'] <> rep.S['before'] then begin
+      XA_Fail('the current entry differs from the reviewed text');
+      Exit;
+    end;
+  if ed.S['action'] = 'remove' then begin
+    RemoveElement(arr, entry);
+    if ElementCount(arr) <> n - 1 then begin
+      XA_Fail('the engine did not remove exactly one entry');
+      Exit;
+    end;
+    rep.I['removed'] := 1;
+    if n = 1 then Remove(arr);
+    Exit;
+  end;
+  if IsSorted(arr) then begin
+    XA_Fail('the engine sorts this list');
+    Exit;
+  end;
+  dest := ed.I['to_index'];
+  if (dest < 0) or (dest >= n) then begin
+    XA_Fail('destination index out of range');
+    Exit;
+  end;
+  while pos <> dest do begin
+    if dest < pos then begin
+      if not CanMoveUp(entry) then begin
+        XA_Fail('entry cannot move up');
+        Exit;
+      end;
+      MoveUp(entry);
+      Dec(pos);
+    end else begin
+      if not CanMoveDown(entry) then begin
+        XA_Fail('entry cannot move down');
+        Exit;
+      end;
+      MoveDown(entry);
+      Inc(pos);
+    end;
+    if (ElementCount(arr) <> n) or (not Equals(entry, ElementByIndex(arr,pos))) then begin
+      XA_Fail('engine did not move the selected entry');
+      Exit;
+    end;
+  end;
+  rep.I['to_index'] := pos;
 end;
 
 procedure XA_RemoveEntry(rec: IInterface; ed, rep: TJsonObject);
@@ -380,6 +588,7 @@ begin
   el := XA_Resolve(rec, ed.A['segs'], False);
   if not Assigned(el) then
     Exit;
+  rep.S['resolved'] := Path(el);
   if not ed.Contains('ref') then begin
     rep.S['before'] := GetEditValue(el);
     c := GetContainer(el);
@@ -392,6 +601,14 @@ begin
   t := XA_Find(ed.O['ref']);
   if not Assigned(t) then
     Exit;
+  n := ElementCount(el);
+  gone := 0;
+  for i := 0 to n - 1 do
+    if XA_Points(ElementByIndex(el,i), GetLoadOrderFormID(t), 3) then Inc(gone);
+  if (gone > 1) and (not ed.B['all_matches']) then begin
+    XA_Fail('several entries point to this record. Specify index or all_matches=true');
+    Exit;
+  end;
   gone := 0;
   for i := ElementCount(el) - 1 downto 0 do begin
     c := ElementByIndex(el, i);
@@ -402,6 +619,7 @@ begin
     end;
   end;
   rep.I['removed'] := gone;
+  if ElementCount(el) <> n - gone then XA_Fail('unexpected list length after removal');
   if gone = 0 then
     XA_Fail('no entry of this list points to that record')
   else if ElementCount(el) = 0 then
@@ -434,20 +652,85 @@ begin
     src := XA_Winner(src);
   se := ElementByPath(src, ed.S['path']);
   if not Assigned(se) then begin
-    if ElementExists(rec, ed.S['path']) then
-      Remove(ElementByPath(rec, ed.S['path']));
-    rep.S['note'] := ed.S['path'] + ' is absent in ' + GetFileName(GetFile(src)) + ', removed';
+    XA_Fail(ed.S['path'] + ' is absent in ' + GetFileName(GetFile(src)) + '. Use remove explicitly if intended');
     Exit;
   end;
   AddRequiredElementMasters(se, XA_U, False, True);
   el := XA_Resolve(rec, ed.A['segs'], True);
   if Assigned(el) then begin
+    rep.S['resolved'] := Path(el);
     ElementAssign(el, LowInteger, se, False);
     rep.S['after'] := GetEditValue(el);
     { El arbol completo se compara contra el original en Python. }
     XB_DumpAll(se, rep.A['want'], 2000);
     XB_DumpAll(el, rep.A['got'], 2000);
   end;
+end;
+
+{ Control independiente en las dos sesiones. No basta con contar registros. }
+procedure XA_Inventory;
+var
+  n: Integer;
+  entry: TJsonObject;
+  el, recordItem, prior: IInterface;
+begin
+  for n := 0 to FileCount - 1 do
+    XB_R.A['loaded_order'].Add(GetFileName(FileByIndex(n)));
+  for n := 0 to MasterCount(XA_U) - 1 do
+    XB_R.A['patch_masters'].Add(GetFileName(MasterByIndex(XA_U, n)));
+  XB_R.B['light'] := GetIsESL(XA_U);
+  XB_R.B['esm'] := GetIsESM(XA_U);
+  el := ElementByIndex(XA_U, 0);
+  XB_R.S['author'] := GetElementEditValues(el, 'CNAM - Author');
+  XB_R.S['description'] := GetElementEditValues(el, 'SNAM - Description');
+  XB_R.I['patch_record_count'] := RecordCount(XA_U);
+  if RecordCount(XA_U) > 2000 then begin
+    XA_Fail('unexpected number of records');
+    Exit;
+  end;
+  for n := 0 to RecordCount(XA_U) - 1 do begin
+    recordItem := RecordByIndex(XA_U, n);
+    entry := XB_R.A['inventory'].AddObject;
+    XB_Identity(recordItem, entry);
+    entry.S['sig'] := Signature(recordItem);
+    entry.S['formid'] := IntToHex(GetLoadOrderFormID(recordItem), 8);
+    entry.B['deleted'] := GetIsDeleted(recordItem);
+    if (Signature(recordItem) = 'CELL') or (Signature(recordItem) = 'WRLD') or
+       (Signature(recordItem) = 'DIAL') then begin
+      prior := XA_Winner(recordItem);
+      if Assigned(prior) then begin
+        entry.S['previous_winner'] := GetFileName(GetFile(prior));
+        entry.B['was_deleted'] := GetIsDeleted(prior);
+        XB_DumpAll(prior, entry.A['before'], 20000);
+        XB_DumpAll(recordItem, entry.A['after'], 20000);
+      end;
+    end;
+  end;
+end;
+
+procedure XA_Parents(r: IInterface; arr: TJsonArray);
+var
+  g, parent: IInterface;
+  depth: Integer;
+  last, hx: string;
+begin
+  last := '';
+  g := GetContainer(r);
+  depth := 0;
+  while Assigned(g) and (depth < 16) do begin
+    if Equals(g, GetFile(r)) then Exit;
+    if Signature(g) = 'GRUP' then begin
+      parent := ChildrenOf(g);
+      if Assigned(parent) then begin
+        hx := IntToHex(GetLoadOrderFormID(parent), 8);
+        if hx <> last then arr.Add(hx);
+        last := hx;
+      end;
+    end;
+    g := GetContainer(g);
+    Inc(depth);
+  end;
+  if Assigned(g) then XA_Fail('too many nested groups');
 end;
 
 procedure XA_Edit(rec: IInterface; ed, rep: TJsonObject);
@@ -458,10 +741,57 @@ begin
   a := ed.S['action'];
   rep.S['action'] := a;
   rep.S['path'] := ed.S['path'];
+  if ed.Contains('index') then begin
+    XA_ByIndex(rec, ed, rep);
+    Exit;
+  end;
+  if ed.Contains('expected') then begin
+    el := ElementByPath(rec, ed.S['path']);
+    if not Assigned(el) then begin
+      XA_Fail('expected an existing field');
+      Exit;
+    end;
+    rep.S['before'] := GetEditValue(el);
+    if rep.S['before'] <> ed.S['expected'] then begin
+      XA_Fail('the current value differs from the reviewed text');
+      Exit;
+    end;
+  end;
+  if a = 'default' then begin
+    if not ed.Contains('expected') then begin
+      XA_Fail('default requires the previous edit value');
+      Exit;
+    end;
+    el := XA_Resolve(rec, ed.A['segs'], False);
+    if not Assigned(el) then Exit;
+    if (ElementCount(el) > 0) or XB_IsList(el) or CanContainFormIDs(el) or
+        (FlagValues(el) <> '') or (Signature(el) = 'EDID') then begin
+      XA_Fail('default requires a scalar field without flags or references');
+      Exit;
+    end;
+    rep.S['resolved'] := Path(el);
+    SetToDefault(el);
+    rep.S['after'] := GetEditValue(el);
+    if Check(el) <> '' then XA_Fail('default value is not valid for this field');
+    Exit;
+  end;
+  if ed.Contains('expected_ref') then begin
+    el := ElementByPath(rec, ed.S['path']);
+    if not Assigned(el) then begin
+      XA_Fail('expected an existing reference');
+      Exit;
+    end;
+    if not XB_KeyEquals(LinksTo(el),ed.S['expected_ref']) then begin
+      XA_Fail('the current link differs from the reviewed record key');
+      Exit;
+    end;
+    rep.S['before_ref'] := ed.S['expected_ref'];
+  end;
   if (a = 'set') or (a = 'flags') then begin
     rep.S['before'] := GetElementEditValues(rec, ed.S['path']);
     el := XA_Resolve(rec, ed.A['segs'], True);
     if Assigned(el) then begin
+      rep.S['resolved'] := Path(el);
       if a = 'set' then
         XA_Set(el, ed, rep)
       else
@@ -477,27 +807,37 @@ begin
 end;
 
 { Errores que el registro ya tenia: el parche los hereda, no los causa. }
-procedure XA_Errors(e: IInterface; arr: TJsonArray);
+procedure XA_Errors(e: IInterface; const rel: string; arr: TJsonArray);
 var
   i: Integer;
-  s: string;
+  msg, sub: string;
+  finding: TJsonObject;
+  child: IInterface;
 begin
-  s := '';
-  try
-    s := Check(e);
-  except
-    s := '';
+  msg := Check(e);
+  if msg <> '' then begin
+    if arr.Count >= 500 then begin
+      XA_Fail('too many diagnostics to compare');
+      Exit;
+    end;
+    finding := arr.AddObject;
+    finding.S['path'] := Path(e);
+    finding.S['relative'] := rel;
+    finding.S['description'] := msg;
+    finding.S['value'] := GetEditValue(e);
   end;
-  if (s <> '') and (arr.Count < 200) then
-    arr.Add(s);
-  for i := 0 to ElementCount(e) - 1 do
-    XA_Errors(ElementByIndex(e, i), arr);
+  for i := 0 to ElementCount(e) - 1 do begin
+    child := ElementByIndex(e, i);
+    sub := XB_Seg(e, child, i, XB_IsList(e));
+    if rel <> '' then sub := rel + '\' + sub;
+    XA_Errors(child, sub, arr);
+  end;
 end;
 
 { Crea el registro en el parche y anota su version de partida. }
 procedure XA_Create(o, rep: TJsonObject; maxn: Integer);
 var
-  src, c, g: IInterface;
+  src, c, g, previous: IInterface;
   op, k, hx: string;
   i: Integer;
 begin
@@ -528,6 +868,11 @@ begin
     src := XA_Find(o.O['ident']);
     if not Assigned(src) then
       Exit;
+    previous := XA_Winner(src);
+    if (op = 'override') and GetIsDeleted(previous) then begin
+      XA_Fail('the winning version is deleted in ' + GetFileName(GetFile(previous)));
+      Exit;
+    end;
     if o.S['from'] <> '' then begin
       g := FileByName(o.S['from']);
       if Assigned(g) then
@@ -539,7 +884,8 @@ begin
         Exit;
       end;
     end else
-      src := XA_Winner(src);
+      src := previous;
+    XA_Parents(src, rep.A['source_parents']);
     rep.S['source_file'] := GetFileName(GetFile(src));
     rep.S['source_formid'] := IntToHex(GetLoadOrderFormID(src), 8);
     if GetIsDeleted(src) then begin
@@ -551,8 +897,17 @@ begin
         XA_Fail('this record appears twice in the plan');
         Exit;
       end;
-    XB_DumpAll(src, rep.A['before'], maxn);
-    XA_Errors(src, rep.A['inherited_errors']);
+    if op = 'override' then begin
+      XB_Identity(previous, rep);
+      rep.S['previous_winner'] := GetFileName(GetFile(previous));
+      rep.S['original_edid'] := EditorID(previous);
+      rep.S['original_sig'] := Signature(previous);
+      XB_DumpAll(previous, rep.A['before'], maxn);
+      if rep.S['source_file'] <> rep.S['previous_winner'] then
+        XB_DumpAll(src, rep.A['source_tree'], maxn);
+      XA_Errors(previous, '', rep.A['inherited_errors']);
+    end else
+      XB_DumpAll(src, rep.A['before'], maxn);
     AddRequiredElementMasters(src, XA_U, op = 'copy', True);
     c := wbCopyElementToFile(src, XA_U, op = 'copy', True);
     if not Assigned(c) then begin
@@ -627,11 +982,10 @@ def body_create(plan_path: str, out_path: str) -> str:
           it := arr.O[i];
           it.S['edid'] := EditorID(c);
           XB_DumpAll(c, it.A['after'], pl.I['max_nodes']);
+          if it.A['inherited_errors'].Count > 0 then
+            XA_Errors(c, '', it.A['remaining_errors']);
         end;
-      for i := 0 to MasterCount(XA_U) - 1 do
-        XB_R.A['patch_masters'].Add(GetFileName(MasterByIndex(XA_U, i)));
-      XB_R.I['patch_record_count'] := RecordCount(XA_U);
-      XB_R.B['light'] := GetIsESL(XA_U);
+      XA_Inventory;
       if XB_R.B['ok'] then begin
         fs := TFileStream.Create({pliteral(out_path)}, fmCreate);
         try
@@ -645,7 +999,9 @@ def body_create(plan_path: str, out_path: str) -> str:
     """
 
 
-def body_verify(patch_name: str, formids: list[str], max_nodes: int) -> str:
+def body_verify(
+    patch_name: str, formids: list[str], max_nodes: int, audit_lists: bool = False
+) -> str:
     """Sesión nueva sobre el archivo escrito: qué guardó realmente el parche."""
     reads = "\n".join(
         f"""      it := arr.AddObject;
@@ -655,6 +1011,8 @@ def body_verify(patch_name: str, formids: list[str], max_nodes: int) -> str:
         it.S['sig'] := Signature(r);
         it.S['edid'] := EditorID(r);
         it.B['wins'] := IsWinningOverride(r);
+        it.S['formid'] := IntToHex(GetLoadOrderFormID(r), 8);
+        XA_Parents(r, it.A['parents']);
         XB_DumpAll(r, it.A['tree'], {int(max_nodes)});
       end;"""
         for formid in formids
@@ -662,11 +1020,9 @@ def body_verify(patch_name: str, formids: list[str], max_nodes: int) -> str:
     return f"""
     XA_U := XB_File({pliteral(patch_name)});
     if Assigned(XA_U) then begin
-      XB_R.I['patch_record_count'] := RecordCount(XA_U);
-      XB_R.B['light'] := GetIsESL(XA_U);
-      for i := 0 to MasterCount(XA_U) - 1 do
-        XB_R.A['patch_masters'].Add(GetFileName(MasterByIndex(XA_U, i)));
+      XA_Inventory;
       arr := XB_R.A['records'];
 {reads}
+      {"XL_Graph(XA_U);" if audit_lists else ""}
     end;
     """

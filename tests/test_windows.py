@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from xedit_bridge import dialogs, locks, win32gui
+from xedit_bridge import dialogs, locks, procs, win32gui
 
 ROOT = Path(__file__).resolve().parents[1]
 SELECTOR = (10, "TfrmModuleSelect", "Module Selection")
@@ -36,6 +36,33 @@ assert safety.clean_text("xyz") == "xyz"
 
 @unittest.skipUnless(sys.platform == "win32", "Primitivas Win32")
 class Exclusión(unittest.TestCase):
+    def test_memoria_del_job_sin_impedir_el_cierre_si_no_hay_medida(self):
+        def informar(handle, clase, destino, size, length):
+            self.assertEqual(handle, 42)
+            self.assertEqual(clase, procs.JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS)
+            self.assertEqual(size, ctypes.sizeof(procs._ExtendedLimits))
+            ctypes.cast(
+                destino, ctypes.POINTER(procs._ExtendedLimits)
+            ).contents.PeakJobMemoryUsed = 2**35
+            return True
+
+        for obtener, esperado in (
+            (informar, 2**35),
+            (lambda *_: False, None),
+            (OSError("sin datos"), None),
+        ):
+            with patch.object(procs, "_k32") as api:
+                api.CreateJobObjectW.return_value = 42
+                api.QueryInformationJobObject.side_effect = obtener
+                job = procs.KillOnCloseJob()
+                self.assertEqual(job.close(), esperado)
+                self.assertIsNone(job.close())
+                api.CloseHandle.assert_called_once_with(42)
+
+    def test_job_vacio_win32_cierra_sin_una_medicion_ficticia(self):
+        job = procs.KillOnCloseJob()
+        self.assertIsNone(job.close())
+
     def test_error_de_espera_se_recuerda_antes_de_cerrar(self):
         with patch.object(locks, "_k32") as api:
             api.CreateMutexW.return_value = 42

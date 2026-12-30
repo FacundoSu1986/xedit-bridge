@@ -1,0 +1,3 @@
+# Solo para el cliente de pruebas. El puente sigue usando la biblioteca estándar.
+mcp==1.29.0
+jsonschema==4.26.0

@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from xedit_bridge import authoring, config, mcp_server, native, safety
+from xedit_bridge import authoring, config, mcp_server, native, publication, safety
 from xedit_bridge.runner import RunResult
 
 
@@ -97,6 +97,69 @@ class Transporte(unittest.TestCase):
 
 class Servidor(unittest.TestCase):
     OPERACIONES = {
+        "xedit_compare": ("compare", {"left": {"ident": "IronSword"}, "right": {"ident": "Daga"}}),
+        "xedit_batch_read": ("batch_read", {"requests": [{"op": "plugins"}]}),
+        "xedit_resolve": ("resolve", {"ident": "Prueba.esp:000804"}),
+        "xedit_scan": ("query", {}),
+        "xedit_schema": ("schema", {}),
+        "xedit_patch_preview": (
+            "patch",
+            {"name": "A.esp", "records": [{"record": "IronSword", "from": "Skyrim.esm"}]},
+        ),
+        "xedit_merge": (
+            "patch",
+            {
+                "name": "Mi",
+                "changes": [{"record": "IronSword", "path": "FULL", "from": "Skyrim.esm"}],
+            },
+        ),
+        "xedit_redirect": (
+            "patch",
+            {
+                "name": "Mi",
+                "changes": [
+                    {
+                        "record": "Skyrim.esm:009100",
+                        "path": r"Items\[0]\CNTO\Item",
+                        "expected_ref": "Skyrim.esm:012EB7",
+                        "ref": "Ultimo.esp:000800",
+                    }
+                ],
+            },
+        ),
+        "xedit_translate": (
+            "patch",
+            {
+                "name": "Mi",
+                "translations": [
+                    {"record": "IronSword", "path": "FULL", "expected": "Sword", "text": "Espada"}
+                ],
+            },
+        ),
+        "xedit_leveled_list": (
+            "patch",
+            {
+                "name": "Mi",
+                "entries": [{"record": "LItemSword", "item": "IronSword", "level": 1, "count": 2}],
+            },
+        ),
+        "xedit_recipe": (
+            "patch",
+            {
+                "name": "Mi",
+                "recipes": [
+                    {
+                        "editor_id": "MiReceta",
+                        "product": "IronSword",
+                        "workbench": "Forja",
+                        "count": 1,
+                        "ingredients": [{"item": "Iron", "count": 1}],
+                    }
+                ],
+            },
+        ),
+        "xedit_list_cycles": ("list_cycles", {}),
+        "xedit_verify_patch": ("verify_patch", {"name": "Mi.esp"}),
         "xedit_plugins": ("plugins", {}),
         "xedit_plugin_contents": ("contents", {"plugin": "Prueba.esp"}),
         "xedit_element": ("element", {"ident": "Prueba.esp:000804"}),
@@ -128,12 +191,26 @@ class Servidor(unittest.TestCase):
                 t["name"]: t["inputSchema"]["properties"] for t in self.servidor.tools()
             }
             self.assertEqual(
-                set(herramientas), set(self.OPERACIONES) | {"xedit_status", "xedit_job"}
+                set(herramientas),
+                set(self.OPERACIONES)
+                | {
+                    "xedit_status",
+                    "xedit_job",
+                    "xedit_capabilities",
+                    "xedit_dependencies",
+                    "xedit_snapshot_diff",
+                    "xedit_patch_details",
+                    "xedit_jobs",
+                    "xedit_session",
+                    "xedit_cancel_job",
+                    "xedit_result",
+                },
             )
             self.assertNotIn("timeout", herramientas["xedit_status"])
             for nombre, (metodo, argumentos) in self.OPERACIONES.items():
                 with self.subTest(nombre=nombre):
                     operacion = getattr(self.servidor.ops, metodo)
+                    operacion.reset_mock()
                     operacion.return_value = RunResult(True)
                     campo = herramientas[nombre]["timeout"]
                     self.assertEqual((campo["minimum"], campo["maximum"]), (5, 83))
@@ -338,6 +415,24 @@ class Escritura(unittest.TestCase):
     def nombres(self):
         return {t["name"] for t in self.servidor.tools()}
 
+    def test_capacidades_muestran_las_herramientas_y_limites_disponibles_ahora(self):
+        for dar_permiso in (
+            lambda: None,
+            lambda: authoring.enable(self.cfg, self.raiz / "Salida"),
+            lambda: publication.allow_refresh(self.cfg, True),
+            lambda: authoring.disable(self.cfg),
+        ):
+            dar_permiso()
+            estado = self.servidor.dispatch("xedit_capabilities", {})["structuredContent"][
+                "untrusted_data"
+            ]
+            self.assertEqual(set(estado["tools"]), self.nombres())
+            self.assertEqual(estado["permissions"], self.cfg.status()["permissions"])
+            self.assertIn("xedit_recipe", estado["patch"]["workflows"])
+            self.assertIn("schema", estado["batch_operations"])
+            self.assertGreater(estado["read_session"]["max_batches"], 0)
+            self.assertFalse(estado["constraints_complete"])
+
     def test_las_herramientas_de_escritura_siguen_al_permiso_de_la_persona(self):
         escritura = {t["name"] for t in mcp_server.WRITE_TOOLS}
         self.assertFalse(self.nombres() & escritura)
@@ -345,7 +440,15 @@ class Escritura(unittest.TestCase):
         self.servidor.ops.patch.assert_not_called()
         authoring.enable(self.cfg, self.raiz / "Parches")
         self.assertTrue(escritura <= self.nombres())
+        self.assertFalse(self.cfg.status()["audit_only"])
+        self.assertFalse(self.cfg.status()["permissions"]["replace"])
+        self.assertTrue(self.servidor.dispatch("xedit_refresh", {})["isError"])
+        publication.allow_refresh(self.cfg, True)
         self.assertFalse(self.servidor.dispatch("xedit_refresh", {})["isError"])
+        self.assertIsNone(self.servidor.ops.refresh_snapshot.call_args.kwargs["keep"])
+        for t in self.servidor.tools():
+            if t["name"] in escritura | {"xedit_refresh"}:
+                self.assertTrue(t["annotations"]["destructiveHint"])
         authoring.disable(self.cfg)
         self.assertFalse(self.nombres() & escritura)
         self.assertTrue(self.servidor.dispatch("xedit_refresh", {})["isError"])
@@ -357,10 +460,12 @@ class Escritura(unittest.TestCase):
         self.assertEqual(llamada.args[0], self.PLAN)
         self.assertTrue(llamada.kwargs["preview"])
         como_texto = dict(self.PLAN, records=json.dumps(self.PLAN["records"]), replace=True)
-        self.servidor.dispatch("xedit_patch_create", como_texto)
+        self.assertTrue(self.servidor.dispatch("xedit_patch_create", como_texto)["isError"])
+        self.servidor.ops.patch.assert_called_once()
+        self.servidor.dispatch("xedit_patch_preview", como_texto)
         llamada = self.servidor.ops.patch.call_args
         self.assertEqual(llamada.args[0], self.PLAN)
-        self.assertEqual((llamada.kwargs["preview"], llamada.kwargs["replace"]), (False, True))
+        self.assertEqual((llamada.kwargs["preview"], llamada.kwargs["replace"]), (True, True))
 
     def test_el_ejemplo_de_la_descripcion_es_un_plan_valido(self):
         ejemplo = json.loads(mcp_server._EXAMPLE.split("Example: ")[1])

@@ -94,6 +94,14 @@ ARTICULOS = lista(
     ordenada=True,
     contador="COCT - Count",
 )
+POSICION = estructura(
+    "DATA - Position/Rotation",
+    [
+        estructura(nombre, [valor(eje, "decimal") for eje in "XYZ"])
+        for nombre in ("Position", "Rotation")
+    ],
+    "DATA",
+)
 ESQUEMA: dict[str, tuple[Def, ...]] = {
     "WEAP": (
         EDID,
@@ -109,14 +117,43 @@ ESQUEMA: dict[str, tuple[Def, ...]] = {
         estructura(
             "DNAM - Data",
             [
-                valor("Animation Type", "enum", opciones=("OneHandSword", "OneHandAxe", "Bow")),
+                valor(
+                    "Animation Type",
+                    "enum",
+                    opciones=(
+                        "HandToHandMelee",
+                        "OneHandSword",
+                        "OneHandDagger",
+                        "OneHandAxe",
+                        "OneHandMace",
+                        "TwoHandSword",
+                        "TwoHandAxe",
+                        "Bow",
+                        "Staff",
+                        "Crossbow",
+                    ),
+                ),
                 valor("Speed", "decimal"),
-                valor("Flags", "flags", opciones=("Ignores Normal", "Automatic", "Non-playable")),
+                valor(
+                    "Flags",
+                    "flags",
+                    opciones=(
+                        "Ignores Normal Weapon Resistance",
+                        "Automatic (unused)",
+                        "Has Scope (unused)",
+                        "Can't Drop",
+                        "Hide Backpack (unused)",
+                        "Embedded Weapon (unused)",
+                        "Don't Use 1st Person IS Anim (unused)",
+                        "Non-playable",
+                    ),
+                ),
             ],
             "DNAM",
             True,
         ),
-        valor("TNAM - Template", "ref", "TNAM", firmas=("WEAP",)),
+        valor("TNAM - Attack Fail Sound", "ref", "TNAM", firmas=("SNDR",)),
+        valor("CNAM - Template", "ref", "CNAM", firmas=("WEAP",)),
     ),
     "MISC": (EDID, FULL, *CLAVES),
     "KYWD": (EDID, valor("CNAM - Color", "entero", "CNAM")),
@@ -148,6 +185,7 @@ ESQUEMA: dict[str, tuple[Def, ...]] = {
                 ],
             ),
             contador="LLCT - Count",
+            ordenada=True,
         ),
     ),
     "COBJ": (
@@ -158,7 +196,47 @@ ESQUEMA: dict[str, tuple[Def, ...]] = {
         valor("BNAM - Workbench Keyword", "ref", "BNAM", firmas=("KYWD",)),
         valor("NAM1 - Created Object Count", "entero", "NAM1"),
     ),
-    "CELL": (EDID, FULL),
+    "ARMO": (
+        EDID,
+        FULL,
+        *CLAVES,
+        estructura(
+            "DATA - Data", [valor("Value", "entero"), valor("Weight", "decimal")], "DATA", True
+        ),
+        valor("DNAM - Armor Rating", "entero", "DNAM", obligatorio=True),
+        valor("TNAM - Template Armor", "ref", "TNAM", firmas=("ARMO",)),
+    ),
+    "NPC_": (
+        EDID,
+        FULL,
+        estructura(
+            "ACBS - Configuration",
+            [
+                valor("Health Offset", "entero"),
+                valor("Magicka Offset", "entero"),
+                valor("Stamina Offset", "entero"),
+            ],
+            "ACBS",
+            True,
+        ),
+        valor("RNAM - Race", "ref", "RNAM", firmas=("RACE",)),
+    ),
+    "CELL": (
+        EDID,
+        FULL,
+        estructura("XCLC - Grid", [valor("X", "entero"), valor("Y", "entero")], "XCLC"),
+    ),
+    "WRLD": (EDID, FULL),
+    "DIAL": (EDID, FULL),
+    "INFO": (
+        EDID,
+        lista(
+            "Responses", opcional("Response", [valor("NAM1 - Response Text", "lstring", "NAM1")])
+        ),
+    ),
+    "REFR": (EDID, valor("NAME - Base", "ref", "NAME"), POSICION),
+    "ACHR": (EDID, valor("NAME - Base", "ref", "NAME", firmas=("NPC_",)), POSICION),
+    "NAVM": (EDID,),
 }
 CABECERA_REGISTRO = estructura(
     "Record Header",
@@ -408,6 +486,7 @@ class Registro(Elemento):
         self.archivo = archivo
         self.firma = firma
         self.identidad = identidad
+        self.contenedores: list[tuple[str, int]] = []
         self.eliminado = False
         definicion = Def(firma, "registro", firma, miembros=(CABECERA_REGISTRO, *ESQUEMA[firma]))
         super().__init__(definicion, None, self)
@@ -442,7 +521,9 @@ class Grupo:
 
     @property
     def hijos(self) -> list:
-        registros = [r for r in self.archivo.registros if r.firma == self.firma]
+        registros = [
+            r for r in self.archivo.registros if r.firma == self.firma and not r.contenedores
+        ]
         if self.firma == "CELL" and not self.etiqueta:
             # Las celdas interiores están dos niveles más abajo (bloque y sub-bloque).
             return [Grupo(self.archivo, "CELL", "bloque")] if registros else []
@@ -473,7 +554,7 @@ class Archivo:
 
     @property
     def hijos(self) -> list:
-        firmas = dict.fromkeys(r.firma for r in self.registros)
+        firmas = dict.fromkeys(r.firma for r in self.registros if not r.contenedores)
         return [self.cabecera, *(Grupo(self, f) for f in firmas)]
 
     def propio(self, identidad: tuple[str, int]) -> Registro | None:
@@ -496,7 +577,8 @@ class Archivo:
         contenido = {
             "cabecera": self.cabecera.guardar(),
             "registros": [
-                [r.firma, list(r.identidad), r.eliminado, r.guardar()] for r in self.registros
+                [r.firma, list(r.identidad), r.eliminado, r.guardar(), r.contenedores]
+                for r in self.registros
             ],
         }
         cabeza = struct.pack("<4sIIIIHH", b"TES4", len(sub), marcas, 0, 0, 44, 0)
@@ -531,10 +613,12 @@ class Modelo:
             for falta in masters:
                 assert modelo.por_nombre(falta), f"{nombre} necesita {falta}"
             if crudo[fin : fin + 1] == b"{":
+                a.siguiente = struct.unpack_from("<I", crudo, 38)[0]
                 contenido = json.loads(crudo[fin:])
                 a.cabecera.cargar(contenido["cabecera"])
-                for firma, identidad, eliminado, arbol in contenido["registros"]:
+                for firma, identidad, eliminado, arbol, padres in contenido["registros"]:
                     r = a.nuevo(firma, identidad[1], identidad[0])
+                    r.contenedores = [tuple(p) for p in padres]
                     r.eliminado = eliminado
                     r.cargar(arbol)
         return modelo
@@ -614,6 +698,12 @@ class Motor:
         return {"r": respuesta}
 
     # -- sesión y archivos
+    def f_sleep(self, ms):
+        import time
+
+        assert 0 < ms <= 200
+        time.sleep(ms / 1000)
+
     def f_wbappname(self):
         return "SSEEdit"
 
@@ -647,6 +737,16 @@ class Motor:
     def f_getloadorder(self, a):
         return self.m.archivos.index(a)
 
+    def f_getloadorderfileid(self, a):
+        inicio, mascara = self.m.prefijo(a)
+        if mascara == 0xFFF:
+            return f"FE {(inicio >> 12) & 0xFFF:03X}"
+        return f"{inicio >> 24:02X}"
+
+    def f_canbeesl(self, a):
+        # En la revisión 4.1.5f se consulta exclusivamente LoadOrderFileID.IsLightSlot.
+        return self.m.prefijo(a)[1] == 0xFFF
+
     def f_getisesm(self, a):
         return a.esm
 
@@ -658,6 +758,9 @@ class Motor:
 
     def f_mastercount(self, a):
         return len(a.masters)
+
+    def f_recordbyindex(self, a, i):
+        return {"r": self.ref(a.registros[i])}
 
     def f_masterbyindex(self, a, i):
         return {"r": self.ref(self.m.por_nombre(a.masters[i]))}
@@ -744,8 +847,24 @@ class Motor:
 
     def f_groupbysignature(self, a, firma):
         return {
-            "r": self.ref(Grupo(a, firma) if any(r.firma == firma for r in a.registros) else None)
+            "r": self.ref(
+                Grupo(a, firma)
+                if any(r.firma == firma and not r.contenedores for r in a.registros)
+                else None
+            )
         }
+
+    def f_childrenof(self, g):
+        return {"r": self.ref(getattr(g, "contenedor", None))}
+
+    def f_getrecorddefnames(self, sl):
+        return {"r": None, "sl": [f"{k} - Tipo simulado {k}" for k in ESQUEMA]}
+
+    def f_iseditable(self, e):
+        return bool(e.dueno and e.dueno.archivo.editable)
+
+    def f_isinjected(self, r):
+        return r.identidad[0] != self.m.cadena(r.identidad)[0].archivo.nombre
 
     def f_grouplabel(self, g):
         return int.from_bytes(g.firma.encode("ascii"), "little")
@@ -773,6 +892,16 @@ class Motor:
         i = a.masters.index(r.identidad[0]) if r.identidad[0] in a.masters else len(a.masters)
         return i << 24 | r.identidad[1]
 
+    def f_fixedformid(self, r):
+        # El modelo genera solo índices válidos en la tabla de masters.
+        return self.f_formid(r)
+
+    def f_getformvcs1(self, r):
+        return 0
+
+    def f_getformvcs2(self, r):
+        return 0
+
     def f_getloadorderformid(self, r):
         return r.formid if isinstance(r, Registro) else None
 
@@ -790,6 +919,24 @@ class Motor:
 
     def f_overridebyindex(self, r, i):
         return {"r": self.ref(self.m.cadena(r.identidad)[i + 1])}
+
+    def f_getformversion(self, r):
+        return 44
+
+    def f_ismaster(self, r):
+        return self.m.cadena(r.identidad)[0] is r
+
+    def f_getisinitiallydisabled(self, r):
+        return str(r.ruta(r"Record Header\Record Flags").v)[2:3] == "1"
+
+    def f_getispersistent(self, r):
+        return False
+
+    def f_getisvisiblewhendistant(self, r):
+        return False
+
+    def f_baserecord(self, r):
+        return self.f_linksto(r.hijo("NAME"))
 
     def f_getisdeleted(self, r):
         return r.eliminado if isinstance(r, Registro) else False
@@ -810,7 +957,9 @@ class Motor:
     def f_conflictthisformainrecord(self, r):
         cadena = self.m.cadena(r.identidad)
         igual = [e.guardar() for e in r.hijos[1:]] == [e.guardar() for e in cadena[0].hijos[1:]]
-        return 3 if r is not cadena[0] and igual else 8
+        if r is not cadena[0] and igual:
+            return 9 if r is cadena[-1] and self._nivel(r) >= 4 else 3
+        return 8
 
     def f_buildref(self, a):
         self.m.referencias_listas.add(a.nombre)
@@ -823,6 +972,18 @@ class Motor:
             for x in a.registros
             if r.identidad in [v for e in x.hijos[1:] for v in e.referencias()]
         ]
+
+    def _salientes(self, r):
+        assert r.archivo.nombre in self.m.referencias_listas
+        return [
+            self.m.buscar(v) for v in dict.fromkeys(v for e in r.hijos[1:] for v in e.referencias())
+        ]
+
+    def f_referencescount(self, r):
+        return len(self._salientes(r))
+
+    def f_referencesbyindex(self, r, i):
+        return {"r": self.ref(self._salientes(r)[i])}
 
     def f_referencedbycount(self, r):
         return len(self._apuntan(r))
@@ -837,6 +998,7 @@ class Motor:
             if nombre != a.nombre and nombre not in a.masters and nombre != r.archivo.nombre:
                 raise ErrorMotor(f"master {nombre} missing in target file")
         nuevo = a.nuevo(r.firma) if como_nuevo else a.nuevo(r.firma, r.identidad[1], r.identidad[0])
+        nuevo.contenedores = list(r.contenedores)
         cabecera = nuevo.hijos[0]
         nuevo.copiar_de(r)
         nuevo.hijos[0] = cabecera
@@ -858,7 +1020,59 @@ class Motor:
         return e.etiqueta if isinstance(e, Grupo) else e.nombre
 
     def f_path(self, e):
-        return e.nombre
+        partes = []
+        while e is not None:
+            if isinstance(e, Registro):
+                partes.append(e.firma)
+                break
+            partes.append(e.nombre)
+            e = e.padre
+        return " \\ ".join(reversed(partes))
+
+    def f_shortname(self, e):
+        return self.f_name(e)
+
+    f_basename = f_shortname
+    f_displayname = f_shortname
+    f_pathname = f_path
+
+    def f_fullpath(self, e):
+        return e.dueno.archivo.nombre + " \\ " + self.f_path(e)
+
+    def f_indexedpath(self, e, incluir_archivo):
+        partes = []
+        while e.padre is not None:
+            partes.append(f"[{e.padre.hijos.index(e)}]")
+            e = e.padre
+        return "\\".join(reversed(partes))
+
+    def f_getsummary(self, e):
+        return e.texto()
+
+    def f_elementtypeastext(self, e):
+        return {"valor": "etValue", "registro": "etMainRecord", "lista": "etSubRecordArray"}.get(
+            e.d.clase, "etStruct"
+        )
+
+    def f_assigntemplatecount(self, e, indice):
+        return int(indice == ALTO and e.d.clase == "lista" and not e.d.firma)
+
+    def f_assigntemplatebyindex(self, e, indice, k):
+        plantilla = e.d.entrada if 0 <= k < self.f_assigntemplatecount(e, indice) else None
+        return {"r": self.ref(plantilla)}
+
+    def f_issorted(self, e):
+        return bool(e.d.ordenada)
+
+    def f_cancontainformids(self, e):
+        return e.d.tipo == "ref" or any(self.f_cancontainformids(h) for h in e.hijos)
+
+    def f_getelementnativevalues(self, r, path):
+        e = r.ruta(path)
+        return self.f_getnativevalue(e) if e is not None else None
+
+    def f_getnativevalue(self, e):
+        return 0 if e.v is None else e.v
 
     def f_elementcount(self, e):
         return len(e.hijos) if e is not None else 0
@@ -878,6 +1092,14 @@ class Motor:
         return a is not None and a is b
 
     def f_getcontainer(self, e):
+        if isinstance(e, Registro) and e.contenedores:
+            grupo = None
+            for clave in reversed(e.contenedores):
+                g = Grupo(e.archivo, e.firma)
+                g.contenedor = self.m.buscar(clave)
+                g.padre = grupo
+                grupo = g
+            return {"r": self.ref(grupo)}
         return {"r": self.ref(e.padre)}
 
     def f_geteditvalue(self, e):
@@ -920,9 +1142,15 @@ class Motor:
         return 16 if e.d.clase == "lista" and e.d.firma else 0
 
     def f_deftypeastext(self, e):
-        return {"valor": "dtInteger", "lista": "dtArray"}.get(e.d.clase, "dtStruct")
+        if e.d.clase == "valor":
+            return {"decimal": "dtFloat", "lstring": "dtLString", "texto": "dtString"}.get(
+                e.d.tipo, "dtInteger"
+            )
+        return "dtArray" if e.d.clase == "lista" else "dtStruct"
 
     def f_elementtype(self, e):
+        if isinstance(e, Registro):
+            return 1
         return 5 if isinstance(e, Elemento) and e.d.clase == "lista" and not e.d.firma else 3
 
     def f_add(self, e, nombre, _silencioso):
@@ -932,17 +1160,44 @@ class Motor:
             return {"r": self.ref(e.archivo.nuevo(e.firma) if e.firma == nombre[:4] else None)}
         return {"r": self.ref(e.agregar(nombre))}
 
+    def f_settodefault(self, e):
+        self._editable(e)
+        if e.d.clase != "valor":
+            raise ErrorMotor("not a scalar")
+        e.v = Elemento(e.d, e.padre, e.dueno, vacio=True).v
+
     def f_elementassign(self, e, indice, otro, _clave):
         self._editable(e)
-        if indice == ALTO and otro is None:
+        if indice == ALTO and (otro is None or otro is e.d.entrada):
             return {"r": self.ref(e.nueva() if e.d.clase == "lista" else None)}
         if indice == BAJO:
             faltan = {r[0] for r in otro.referencias()} - {e.dueno.archivo.nombre}
             if faltan - set(e.dueno.archivo.masters):
                 raise ErrorMotor("missing masters for assignment")
             e.copiar_de(otro)
+            self._fijar_textos(e)
             return {"r": self.ref(e)}
         raise ErrorMotor("can not be assigned")
+
+    def f_canmoveup(self, e):
+        self._editable(e)
+        return not e.padre.d.ordenada and e.padre.hijos.index(e) > 0
+
+    def f_canmovedown(self, e):
+        self._editable(e)
+        return not e.padre.d.ordenada and e.padre.hijos.index(e) < len(e.padre.hijos) - 1
+
+    def f_moveup(self, e):
+        if self.f_canmoveup(e):
+            hijos = e.padre.hijos
+            i = hijos.index(e)
+            hijos.insert(i - 1, hijos.pop(i))
+
+    def f_movedown(self, e):
+        if self.f_canmovedown(e):
+            hijos = e.padre.hijos
+            i = hijos.index(e)
+            hijos.insert(i + 1, hijos.pop(i))
 
     def f_remove(self, e):
         e.quitar()

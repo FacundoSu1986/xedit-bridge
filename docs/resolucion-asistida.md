@@ -1,4 +1,6 @@
-# Plan de resolución asistida de conflictos
+# Plan histórico de resolución asistida de conflictos
+
+> Este documento conserva el diseño de la consola y las etapas de las versiones anteriores. Para administrar los permisos y confirmar una vista en 2.0, usá [Control por MCP](CONTROL_IA.md) y [Crear parches con una IA](PARCHES.md).
 
 **Propuesta posterior al auditor 1.1.0 · Skyrim SE/AE · Windows · MO2**
 

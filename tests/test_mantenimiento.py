@@ -175,6 +175,46 @@ class Mantenimiento(unittest.TestCase):
         with self.assertRaises(ValueError):
             admission.snapshot_for(self.cfg, viejos[0])
 
+    def test_no_retirar_del_indice_un_snapshot_en_uso_o_con_archivos_ajenos(self):
+        self.orden_mo2()
+        ocupado, ajeno, ultimo = [self.capturar(seed) for seed in (31, 32, 33)]
+        perfil = admission.snapshot_for(self.cfg, ocupado)
+        extra = admission.snapshot_for(self.cfg, ajeno).data_path / "usuario.txt"
+        extra.write_text("conservar", encoding="utf-8")
+        inicio, fin = threading.Event(), threading.Event()
+
+        def lector():
+            with locks.ProcessMutex(locks.name_for(perfil.data_path)):
+                inicio.set()
+                fin.wait(15)
+
+        hilo = threading.Thread(target=lector)
+        hilo.start()
+        try:
+            self.assertTrue(inicio.wait(5))
+            respuesta = self.consola("clean", "--old-snapshots", "--apply")
+            self.assertEqual(len(respuesta["skipped"]), 2)
+            self.assertEqual(admission.snapshot_for(self.cfg, ocupado), perfil)
+            self.assertEqual(admission.snapshot_for(self.cfg, ajeno).data_path, extra.parent)
+            self.assertEqual(admission.snapshot_for(self.cfg).snapshot_id, ultimo)
+        finally:
+            fin.set()
+            hilo.join(5)
+        self.consola("clean", "--old-snapshots", "--apply")
+        self.assertFalse(perfil.data_path.is_dir())
+        self.assertTrue(extra.is_file())
+        self.assertIn(ajeno, admission._snapshot_index(self.cfg)["snapshots"])
+
+    def test_una_migracion_sin_captura_activa_no_autoriza_borrar_todas(self):
+        self.orden_mo2()
+        viejas = [self.capturar(seed) for seed in (14, 15)]
+        indice = admission._snapshot_index(self.cfg)
+        indice["last"] = None
+        (self.cfg.root / "snapshots.json").write_text(json.dumps(indice), encoding="utf-8")
+        self.consola("clean", "--old-snapshots", "--apply", esperado=1)
+        for sid in viejas:
+            self.assertTrue(admission.snapshot_for(self.cfg, sid).data_path.is_dir())
+
     def test_actualizar_el_snapshot_repite_el_origen_y_retira_los_viejos(self):
         self.orden_mo2()
         primero = self.capturar(21)
@@ -212,6 +252,35 @@ class Mantenimiento(unittest.TestCase):
         self.consola("clean", "--keep-last", "0", "--apply")
         self.assertFalse(sesion.exists())
         self.assertTrue(perfil.data_path.is_dir())
+
+    def test_respetar_la_copia_entre_la_creacion_y_la_verificacion_del_esp(self):
+        parche = self.cfg.work_dir / "patches" / "0123456789abcdef"
+        data = parche / "Data"
+        data.mkdir(parents=True)
+        (data / "Prueba.esp").write_bytes(plugin())
+        listo = threading.Event()
+        terminar = threading.Event()
+
+        def crear():
+            with locks.exclusive(parche):
+                listo.set()
+                terminar.wait(30)
+
+        hilo = threading.Thread(target=crear)
+        hilo.start()
+        try:
+            self.assertTrue(listo.wait(10))
+            informe = self.consola("clean", "--apply")
+            self.assertIn(
+                parche.relative_to(self.cfg.root).as_posix(),
+                [p["path"] for p in informe["skipped"]],
+            )
+            self.assertEqual((data / "Prueba.esp").read_bytes(), plugin())
+        finally:
+            terminar.set()
+            hilo.join(5)
+        self.consola("clean", "--apply")
+        self.assertFalse(data.exists())
 
     def test_retira_la_copia_de_trabajo_de_una_exportacion_interrumpida(self):
         resto = self.cfg.work_dir / "patches" / "0123456789abcdef" / "Data"

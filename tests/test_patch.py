@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import tempfile
 import threading
@@ -427,11 +428,17 @@ class FlujoComplejo(Base):
 
     def test_falta_de_espacio_deja_la_salida_libre_para_reintentar(self):
         prop = self.make_proposal()
-        with patch(
-            "xedit_bridge.patch.shutil.copyfileobj",
-            side_effect=OSError(28, "No space left on device"),
-        ):
+        copiar = patch_mod.shutil.copyfileobj
+
+        def falla_en_destino(origen, destino, *args, **opciones):
+            if Path(destino.name).parent == self.root / "salida":
+                destino.write(b"parcial")
+                raise OSError(28, "No space left on device")
+            return copiar(origen, destino, *args, **opciones)
+
+        with patch.object(patch_mod.shutil, "copyfileobj", side_effect=falla_en_destino):
             report1, _, patch_name = self.run_export(prop)
+        self.assertEqual(list((self.root / "salida").iterdir()), [])
         self.assertFalse(report1["ok"])
         self.assertFalse(report1["stages"]["publish"]["ok"])
         self.assertFalse(
@@ -510,6 +517,73 @@ class FlujoComplejo(Base):
 
 
 class StagingProfile(Base):
+    def test_los_bytes_de_cada_plugin_y_texto_deben_coincidir_con_la_captura(self):
+        prof = self.fake_snapshot()
+        strings = prof.data_path / "Strings"
+        strings.mkdir()
+        texto = strings / "skyrim_spanish.strings"
+        texto.write_bytes(b"12345678")
+        prof = replace(prof, strings={texto.name: labgate.capture(texto)})
+        for archivo in (prof.data_path / "Update.esm", texto):
+            with self.subTest(archivo=archivo.name):
+                antes = archivo.read_bytes()
+                estado = archivo.stat()
+                try:
+                    archivo.write_bytes(b"#" * len(antes))
+                    os.utime(archivo, ns=(estado.st_atime_ns, estado.st_mtime_ns))
+                    carpeta = self.root / archivo.stem
+                    with self.assertRaises(labgate.IntegrityChanged):
+                        patch_mod.Staging(prof, carpeta)
+                    self.assertFalse((carpeta / "Data").exists())
+                finally:
+                    archivo.write_bytes(antes)
+                    os.utime(archivo, ns=(estado.st_atime_ns, estado.st_mtime_ns))
+
+    def test_al_fallar_la_segunda_copia_se_retira_incluso_el_archivo_incompleto(self):
+        prof = self.fake_snapshot()
+        carpeta = self.root / "trabajo"
+        copiar = patch_mod.Staging._copy
+
+        def interrumpir(staging, nombre, *args, **kwargs):
+            if nombre == "Update.esm":
+                (staging.data / nombre).write_bytes(b"parcial")
+                raise OSError("sin espacio")
+            return copiar(staging, nombre, *args, **kwargs)
+
+        with (
+            patch.object(patch_mod.Staging, "_copy", interrumpir),
+            self.assertRaisesRegex(OSError, "sin espacio"),
+        ):
+            patch_mod.Staging(prof, carpeta)
+        self.assertFalse((carpeta / "Data").exists())
+        self.assertEqual(set(p.name for p in prof.data_path.iterdir()), set(ORDER))
+
+    def test_no_retira_una_carpeta_existente_tras_fallar_la_reserva(self):
+        prof = self.fake_snapshot()
+        carpeta = self.root / "usada"
+        archivo = carpeta / "Data" / "otro.esp"
+        archivo.parent.mkdir(parents=True)
+        archivo.write_bytes(b"ajeno")
+        with self.assertRaises(FileExistsError):
+            patch_mod.Staging(prof, carpeta)
+        self.assertEqual(archivo.read_bytes(), b"ajeno")
+
+    def test_no_se_sobrescribe_un_archivo_compartido_con_el_parche(self):
+        prof = self.fake_snapshot()
+        carpeta = self.root / "prueba"
+        staging = patch_mod.Staging(prof, carpeta)
+        original = self.root / "ajeno.esp"
+        original.write_bytes(b"ajeno")
+        alias = staging.data / "Parche.esp"
+        os.link(original, alias)
+        fuente = carpeta / "written.esp"
+        fuente.write_bytes(FAKE_ESP)
+        with self.assertRaises(labgate.IntegrityChanged):
+            staging.add(fuente, alias.name)
+        self.assertEqual(original.read_bytes(), b"ajeno")
+        alias.unlink()
+        staging.discard()
+
     def test_el_perfil_de_export_usa_el_staging_y_el_gate_lo_valida(self):
         prof = self.fake_snapshot()
         patch_root = self.cfg.work_dir / "patches" / "perfil-test"
@@ -695,7 +769,7 @@ class GateDeStaging(Base):
         for name in ("Skyrim.esm", "Update.esm"):
             target = self.data / name
             target.write_bytes(f"contenido {name}".encode("ascii"))
-            target.chmod(0o444)
+            os.chmod(target, 0o444)
         self.entries = {n: labgate.capture(self.data / n) for n in ("Skyrim.esm", "Update.esm")}
         self.profile = Profile(
             "Update.esm",
@@ -731,9 +805,21 @@ class GateDeStaging(Base):
         ):
             pass  # la sesión A puede contener el archivo nuevo
 
+    def test_la_excepcion_para_el_parche_de_salida_no_permite_archivos_compartidos(self):
+        otro = self.root / "externo.esp"
+        otro.write_bytes(b"datos ajenos")
+        salida = self.data / "XBProposal_x.esp"
+        os.link(otro, salida)
+        with self.assertRaises(labgate.IntegrityChanged):
+            with labgate.patch_transaction(
+                self.cfg, self.profile, self.data.parent / "i5", allowed_new={salida.name}
+            ):
+                pass
+        self.assertEqual(otro.read_bytes(), b"datos ajenos")
+
     def test_insumo_modificado_rechaza(self):
         target = self.data / "Update.esm"
-        target.chmod(0o644)
+        os.chmod(target, 0o644)
         target.write_bytes(b"alterado")
         with self.assertRaises(labgate.IntegrityChanged):
             with labgate.patch_transaction(self.cfg, self.profile, self.data.parent / "i3"):
@@ -741,7 +827,7 @@ class GateDeStaging(Base):
 
     def test_insumo_faltante_rechaza(self):
         target = self.data / "Skyrim.esm"
-        target.chmod(0o644)
+        os.chmod(target, 0o644)
         target.unlink()
         with self.assertRaises(labgate.IntegrityChanged):
             with labgate.patch_transaction(self.cfg, self.profile, self.data.parent / "i4"):
@@ -753,7 +839,7 @@ class GateDeStaging(Base):
         with self.assertRaises(labgate.IntegrityChanged):
             with labgate.patch_transaction(self.cfg, self.profile, self.data.parent / "i5") as tx:
                 target = self.data / "Skyrim.esm"
-                target.chmod(0o644)
+                os.chmod(target, 0o644)
                 target.write_bytes(b"cambiado")
                 tx.poll()
 

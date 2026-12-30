@@ -10,6 +10,8 @@
   "caConflict": 5,
   "caConflictCritical": 6,
   "ctIdenticalToMaster": 3,
+  "ctIdenticalToMasterWinsConflict": 9,
+  "etMainRecord": 1,
   "etSubRecordArray": 5,
   "etArray": 7,
   "dtArray": 16
@@ -33,10 +35,37 @@
    3,
    4
   ],
+  "AssignTemplateByIndex": [
+   3
+  ],
+  "AssignTemplateCount": [
+   2
+  ],
+  "BaseName": [
+   1
+  ],
+  "BaseRecord": [
+   1
+  ],
   "BuildRef": [
    1
   ],
+  "CanBeESL": [
+   1
+  ],
+  "CanContainFormIDs": [
+   1
+  ],
+  "CanMoveDown": [
+   1
+  ],
+  "CanMoveUp": [
+   1
+  ],
   "Check": [
+   1
+  ],
+  "ChildrenOf": [
    1
   ],
   "CleanMasters": [
@@ -55,6 +84,9 @@
    1
   ],
   "DefTypeAsText": [
+   1
+  ],
+  "DisplayName": [
    1
   ],
   "EditorID": [
@@ -78,6 +110,9 @@
   "ElementType": [
    1
   ],
+  "ElementTypeAsText": [
+   1
+  ],
   "EnumValues": [
    1
   ],
@@ -99,10 +134,16 @@
   "FileWriteToStream": [
    3
   ],
+  "FixedFormID": [
+   1
+  ],
   "FlagValues": [
    1
   ],
   "FormID": [
+   1
+  ],
+  "FullPath": [
    1
   ],
   "GetContainer": [
@@ -114,10 +155,22 @@
   "GetElementEditValues": [
    2
   ],
+  "GetElementNativeValues": [
+   2
+  ],
   "GetFile": [
    1
   ],
   "GetFileName": [
+   1
+  ],
+  "GetFormVCS1": [
+   1
+  ],
+  "GetFormVCS2": [
+   1
+  ],
+  "GetFormVersion": [
    1
   ],
   "GetIsDeleted": [
@@ -129,10 +182,31 @@
   "GetIsESM": [
    1
   ],
+  "GetIsInitiallyDisabled": [
+   1
+  ],
+  "GetIsPersistent": [
+   1
+  ],
+  "GetIsVisibleWhenDistant": [
+   1
+  ],
   "GetLoadOrder": [
    1
   ],
+  "GetLoadOrderFileID": [
+   1
+  ],
   "GetLoadOrderFormID": [
+   1
+  ],
+  "GetNativeValue": [
+   1
+  ],
+  "GetRecordDefNames": [
+   1
+  ],
+  "GetSummary": [
    1
   ],
   "GroupBySignature": [
@@ -143,6 +217,21 @@
   ],
   "HasMaster": [
    2
+  ],
+  "IndexedPath": [
+   2
+  ],
+  "IsEditable": [
+   1
+  ],
+  "IsInjected": [
+   1
+  ],
+  "IsMaster": [
+   1
+  ],
+  "IsSorted": [
+   1
   ],
   "IsWinningOverride": [
    1
@@ -159,6 +248,12 @@
   "MasterOrSelf": [
    1
   ],
+  "MoveDown": [
+   1
+  ],
+  "MoveUp": [
+   1
+  ],
   "Name": [
    1
   ],
@@ -168,11 +263,20 @@
   "OverrideCount": [
    1
   ],
+  "Path": [
+   1
+  ],
+  "PathName": [
+   1
+  ],
   "RecordByEditorID": [
    2
   ],
   "RecordByFormID": [
    3
+  ],
+  "RecordByIndex": [
+   2
   ],
   "RecordCount": [
    1
@@ -182,6 +286,12 @@
   ],
   "ReferencedByIndex": [
    2
+  ],
+  "ReferencesByIndex": [
+   2
+  ],
+  "ReferencesCount": [
+   1
   ],
   "Remove": [
    1
@@ -204,7 +314,16 @@
   "SetElementEditValues": [
    3
   ],
+  "SetToDefault": [
+   1
+  ],
+  "ShortName": [
+   1
+  ],
   "Signature": [
+   1
+  ],
+  "Sleep": [
    1
   ],
   "SortMasters": [
@@ -243,6 +362,8 @@
   "Length": 1,
   "StrToInt64": 1,
   "Dec": 1,
-  "Chr": 1
+  "Chr": 1,
+  "FileExists": 1,
+  "Trunc": 1
  }
 }

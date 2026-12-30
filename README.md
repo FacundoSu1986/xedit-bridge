@@ -1,12 +1,17 @@
-# xEdit Bridge 1.6.0 · Skyrim SE/AE para una IA, con SSEEdit
+# xEdit Bridge 2.0.0 · Skyrim SE/AE para una IA, con SSEEdit
 
-Conectá un cliente MCP (Claude, Codex, Cursor y otros) a **SSEEdit** para que una IA pueda leer tu orden de carga, revisar conflictos y errores, y crear parches nuevos. También funciona desde PowerShell.
+Conectá Codex, Claude, Cursor u otro cliente MCP a **SSEEdit 4.1.5f** para inspeccionar un perfil de Skyrim, resolver conflictos y preparar parches. También podés trabajar desde PowerShell.
 
-- **Lee** cualquier registro de tu orden de carga: campos, opciones, referencias, versiones de cada mod y ganador.
-- **Audita** con el *Check for Errors* de SSEEdit.
-- **Crea parches** (con tu permiso): cambia armas, armaduras, NPC, recetas, listas niveladas o textos, y agrega registros nuevos. Ver [Crear parches con una IA](docs/PARCHES.md).
+La instalación comienza con 34 herramientas para consultas, análisis, vistas privadas y administración de trabajos. La consola puede habilitar la confirmación de parches, su alias y la recaptura del perfil. En total hay **37 herramientas MCP**.
 
-Trabaja siempre sobre copias privadas. **Nunca modifica tus plugins ni los de otros autores**, y de fábrica solo puede leer.
+- Para empezar, seguí la [guía con ejemplos ejecutables](docs/CONTROL_IA.md).
+- Para escribir un ESP, revisá el [formato del plan y la aprobación](docs/PARCHES.md).
+- Para verificar tu equipo, usá el [diagnóstico local y la lista de pruebas](docs/PRUEBAS.md).
+- Para saber qué acciones cubre el puente, consultá el [inventario de la ventana principal](docs/INTERFAZ-xEdit.csv) y las [referencias al adaptador de xEdit](docs/COBERTURA-xEdit.csv).
+
+El puente trabaja sobre copias privadas y publica en una carpeta elegida por la persona. La activación en MO2 y la validación en el juego siguen siendo manuales. La versión 2.0 requiere validación con tu instalación real antes de usarla con una partida importante.
+
+**Migración desde 1.6.** Cerrá el cliente, verificá el origen de los archivos, ejecutá `bridge.py setup --refresh` y repetí la captura. Volvé a habilitar los permisos que quieras conceder. En 2.0, `xedit_patch_create` es un alias de `xedit_patch_commit` y rechaza planes enviados directamente. [Ver el protocolo de revisión](docs/PARCHES.md#confirmar-desde-mcp).
 
 ## Empezar en cinco pasos
 
@@ -28,9 +33,9 @@ py -3.11 -I -S -B bridge.py enable-ai --output "D:\MO2\SkyrimSE\mods\Parches IA"
 
 5. Copiá el contenido de `mcp.example.json` (Claude Desktop, Claude Code, Cursor) o de `codex-mcp.example.toml` (Codex) en la configuración de tu cliente y reinicialo. Pedile: *"Revisá el estado de xEdit"*.
 
-La captura ocupa tanto como tus plugins. Con un orden de carga grande, SSEEdit tarda varios minutos en abrir cada consulta: el servidor avisa que sigue trabajando y la IA espera el resultado.
+La captura copia los plugins y textos necesarios. Un perfil grande puede tardar varios minutos en abrir. `xedit_batch_read` agrupa consultas en una apertura y `xedit_session` permite conservar la instancia para lotes sucesivos. Si el servidor devuelve `running`, consultá `xedit_job` con el identificador recibido.
 
-Cuando instales o actives mods, repetí la captura con `bridge.py refresh-snapshot` o pedile a la IA que use `xedit_refresh`.
+Cuando instales o actives mods, repetí la captura con `bridge.py refresh-snapshot` o habilitá `bridge.py enable-refresh` y pedile a la IA que use `xedit_refresh`.
 
 ## Requisitos
 
@@ -81,7 +86,7 @@ py -3.11 -I -S -B run_admit.py --data "D:\Skyrim\Data" --snapshot
 Lee los habilitados de `plugins.txt` (los `*`) y los ordena como el juego: archivos oficiales, Creation Club, masters (`.esm`, `.esl` y los marcados como ESM) y después el resto. Inserta los masters que falten y los informa. Ante un orden inválido o un archivo ausente, el comando falla sin copiar nada.
 
 También copia los textos (`Strings`) de los plugins localizados, sueltos o dentro de un BSA, en el idioma del juego. Podés elegir otro con `--language spanish`. Si faltan, `warnings` dice de qué plugins: sus nombres se verían como un error, así que el bridge no permite copiarlos a un parche.
- Devuelve `ok`, `snapshot_id`, `load_order` y `count`. Las copias quedan en `.bridge/<instancia>/snapshots/<id>/Data` con su `manifest.json`, verificadas con la misma huella que las admisiones. Las consultas usan el último snapshot; para fijar otro, pasá su `snapshot_id` como `--profile`.
+Devuelve `ok`, `snapshot_id`, `load_order` y `count`. Las copias quedan en `.bridge/<instancia>/snapshots/<id>/Data` con su `manifest.json`, verificadas con la misma huella que las admisiones. Las consultas usan el último snapshot; para fijar otro, pasá su `snapshot_id` como `--profile`.
 
 ### 3. Auditá la copia
 
@@ -137,7 +142,27 @@ Usá una firma e identificador que existan en tu plugin. El identificador local 
 
 Al capturar, `--profile` selecciona el perfil de MO2. En las consultas identifica una admisión por nombre de plugin o un snapshot por `snapshot_id`. Si lo omitís se usa el último snapshot o, si no hay, la última admisión. Un pedido explícito que no existe es un error: nunca se responde con otra copia.
 
-## Comparar versiones: inspector de conflictos
+## Consultas de la versión 2.0
+
+```powershell
+py -3.11 -I -S -B bridge.py capabilities --json
+py -3.11 -I -S -B bridge.py resolve "IronSword" --json
+py -3.11 -I -S -B bridge.py schema --ident "Skyrim.esm:012EB7" --path "DATA - Game Data\Damage"
+py -3.11 -I -S -B bridge.py scan WEAP --where filtros.json --limit 25 --offset 0
+py -3.11 -I -S -B bridge.py references "Skyrim.esm:012EB7" --direction outgoing --offset 0
+py -3.11 -I -S -B bridge.py dependencies "MiMod.esp"
+py -3.11 -I -S -B bridge.py compare "Skyrim.esm:012EB7" "Skyrim.esm:012EB7" --right-plugin "MiMod.esp"
+py -3.11 -I -S -B bridge.py batch-read consultas.json
+py -3.11 -I -S -B bridge.py list-cycles --limit 20
+py -3.11 -I -S -B bridge.py snapshot-diff 0123456789abcdef
+py -3.11 -I -S -B bridge.py verify-patch "Ajuste.esp"
+```
+
+Guardá en `filtros.json` el objeto `where` del [ejemplo de búsqueda](docs/CONTROL_IA.md#filtrar-paginar-y-agrupar). Para `consultas.json` usá el arreglo `requests` del ejemplo de lote. `snapshot-diff` necesita un ID anterior existente y `verify-patch` requiere un parche publicado por esta instalación, ya activo y recapturado.
+
+Las lecturas individuales de una captura, los lotes y la creación comprueban el orden abierto por el motor. Si difiere, usá `snapshot` para revisar `order_matches` y el orden efectivo. Elegí `xedit_scan` para recorrer registros anidados o filtrar por campos y referencias.
+
+## Comparar versiones e inspeccionar conflictos
 
 Tres comandos de solo lectura que trabajan sobre una admisión o un snapshot:
 
@@ -197,37 +222,67 @@ El informe completo queda en `.bridge/<instancia>/work/patches/<run>/report.json
 
 ## Usarlo desde un cliente MCP
 
+[Probá la conexión con el cliente de diagnóstico](docs/PRUEBAS.md#probar-un-cliente-mcp-con-tu-instalación) para comprobar la captura y los permisos antes de delegar ediciones.
+
 `setup` crea dos ejemplos con las rutas de tu instalación: `mcp.example.json`, con el formato `mcpServers`, y `codex-mcp.example.toml`, que se activa con `enabled = true`. Para otro cliente stdio usá el mismo comando y los mismos argumentos.
 
 | Herramienta | Uso |
 | --- | --- |
 | `xedit_status` | Por dónde empezar: copias disponibles y si se pueden crear parches. |
+| `xedit_capabilities` | Identificar el motor, los permisos, el idioma y los límites de cada operación. |
+| `xedit_resolve` | Buscar por FormID o EditorID y separar coincidencias ambiguas. |
+| `xedit_schema` | Enumerar firmas, consultar opciones y distinguir definiciones documentadas de campos presentes. |
+| `xedit_session` | Abrir una sesión supervisada de lectura para varios lotes y cerrarla verificando la integridad. |
+| `xedit_batch_read` | Resolver hasta 32 consultas de lectura en una sola apertura del motor. |
+| `xedit_compare` | Comparar los campos de dos versiones o dos registros del mismo tipo en una sesión. |
+| `xedit_snapshot_diff` | Ver qué plugins, textos y posiciones relativas cambiaron entre dos capturas. |
+| `xedit_dependencies` | Consultar los masters y los plugins dependientes directos e indirectos. |
+| `xedit_scan` | Recorrer el índice por contenedor, coordenadas exteriores, banderas, texto de campos y enlaces estables. |
+| `xedit_jobs` | Ver trabajos recientes y tiempos p50 y p95 de las llamadas completadas. |
+| `xedit_cancel_job` | Solicitar la cancelación del trabajo activo antes de publicar o recapturar. |
+| `xedit_result` | Recuperar por páginas una respuesta recortada, incluso tras reconectar el cliente. |
 | `xedit_job` | Esperar el resultado de una operación larga. |
 | `xedit_plugins` | Orden de carga: posición, masters, marcas y cantidad de registros. |
 | `xedit_plugin_contents` | Autor, masters y tipos de registro de un plugin. |
 | `xedit_query` | Buscar registros por tipo, EditorID o nombre, con los campos pedidos. |
 | `xedit_record` | Leer un registro completo con la ruta de cada campo. |
 | `xedit_element` | Un campo en detalle: valor entero, opciones, marcas y enlace. |
-| `xedit_references` | Qué registros usan a otro. |
+| `xedit_references` | Referencias entrantes de una identidad y salientes de una versión, con paginación. |
 | `xedit_check` | *Check for Errors* de un plugin. |
 | `xedit_conflict` | Todas las versiones de un registro, ganador y diferencias. |
 | `xedit_conflicts` | Registros de un tipo que cambian varios plugins. |
 | `xedit_snapshot` | Origen de la copia y orden de carga según el motor. |
 | `xedit_proposal` | Vista previa de una decisión de daño o valor de un arma. |
+| `xedit_redirect` | Reemplazar enlaces en rutas elegidas si cada destino anterior conserva su identidad. |
+| `xedit_merge` | Ensayar una fusión por campo entre versiones de varios registros. |
+| `xedit_recipe` | Preparar recetas de fabricación COBJ y sumar cantidades repetidas. |
+| `xedit_list_cycles` | Buscar referencias circulares entre listas ganadoras y señalar entradas sin resolver. |
+| `xedit_leveled_list` | Incorporar entradas de LVLI sin volver a insertar la misma combinación de objeto, nivel y cantidad. |
+| `xedit_translate` | Traducir campos de texto tras comprobar su contenido actual. |
+| `xedit_verify_patch` | Tras activar el parche y recapturar, verificar su contenido y qué registros siguen ganando. |
+| `xedit_patch_preview` | Ensayar en privado y revisar los cambios respecto del ganador anterior. |
+| `xedit_patch_details` | Recuperar todas las páginas de una vista recortada. |
 
-Con `bridge.py enable-ai` se suman tres:
+La consola habilita por separado la publicación y la recaptura. Las dos herramientas de confirmación comparten permiso.
 
 | Herramienta | Uso |
 | --- | --- |
-| `xedit_patch_preview` | Armar y verificar un parche sin guardarlo. |
-| `xedit_patch_create` | Crear el parche en la carpeta que elegiste. |
-| `xedit_refresh` | Volver a capturar el orden de carga. |
+| `xedit_patch_commit` | Publicar los bytes verificados con permiso de `enable-ai`. |
+| `xedit_patch_create` | Alias de confirmación. Requiere las mismas huellas y rechaza un plan directo. |
+| `xedit_refresh` | Recapturar desde el mismo perfil tras `enable-refresh`. Solo retira copias con `--prune`. |
 
-No hay ninguna herramienta para ejecutar código Pascal, modificar un plugin existente ni escribir fuera de esa carpeta.
+El servidor usa programas Pascal fijos. Un reemplazo por MCP requiere un parche propio, `--allow-replace` y una vista preparada con `replace=true`. El permiso de recaptura por sí solo conserva todas las copias.
 
-Los datos del plugin aparecen bajo `untrusted_data`: son contenido de otros autores, no instrucciones. Cada campo se recorta a 1024 caracteres (8192 en `xedit_element`) y el presupuesto de texto es de 200 000 por respuesta. En un `xedit_check` recortado, `native_verdict` conserva el resumen del motor para diagnóstico; la entrega incompleta queda marcada como error y bloquea una aprobación automática.
+```powershell
+py -3.11 -I -S -B bridge.py enable-ai --output "D:\MO2\SkyrimSE\mods\Parches IA" --require-approval
+py -3.11 -I -S -B bridge.py enable-refresh
+```
 
-**Operaciones largas.** El motor atiende una operación por vez. Si no termina en 45 segundos, la respuesta trae `status: "running"` y un `job_id`; `xedit_job` espera el resultado. `timeout` acepta de 5 a 1800 segundos por sesión del motor y el valor predeterminado es 300.
+Para revocar solo la recaptura usá `disable-refresh`. `disable-ai` revoca la publicación, el reemplazo y la recaptura. Reiniciá el cliente para actualizar el catálogo.
+
+Los datos de los mods, errores y logs son texto externo. El servidor entrega `structuredContent` y texto JSON. Los valores quedan bajo `untrusted_data`. Ante `RESPONSE_TRUNCATED`, recuperá el informe completo con `xedit_result` o la vista con `xedit_patch_details`. El resumen `native_verdict` permite diagnosticar un chequeo incompleto. Revisá la respuesta completa antes de decidir.
+
+El servidor atiende una operación de motor por vez. Tras 45 segundos la respuesta puede traer `status="running"` y `job_id`. Seguí el trabajo con `xedit_job` y consultá el historial mediante `xedit_jobs`. El timeout predeterminado es de 300 segundos y el rango es de 5 a 1800 por sesión de motor.
 
 ## Actualizar y administrar las copias
 
@@ -249,7 +304,7 @@ py -3.11 -I -S -B bridge.py clean --keep-last 10
 py -3.11 -I -S -B bridge.py clean --keep-last 10 --apply
 ```
 
-Agregá `--unused-admissions` a ambos comandos para incluir las copias de plugins reemplazadas y `--old-snapshots` para incluir todos los snapshots menos el último. `--keep-last` cuenta sesiones de toda la instalación. La herramienta conserva las copias vigentes, las sesiones en uso y las carpetas sin identificación verificable, incluidas las sesiones antiguas sin `owner.json`. Revisá `skipped` y `errors`. Si una retirada parcial falla por un archivo ocupado, cerrá la sesión que lo usa y repetí la vista previa. `clean` es un comando local: no está disponible por MCP.
+Agregá `--unused-admissions` a ambos comandos para incluir las copias de plugins reemplazadas y `--old-snapshots` para incluir todos los snapshots menos el último. `--keep-last` cuenta sesiones de toda la instalación. La herramienta conserva las copias vigentes, las sesiones en uso y las carpetas sin identificación verificable, incluidas las sesiones antiguas sin `owner.json`. Revisá `skipped` y `errors`. Si una retirada parcial falla por un archivo ocupado, cerrá la sesión que lo usa y repetí la vista previa. `clean` solo está disponible en la consola. Agregá `--mcp-history` para incluir trabajos finalizados y sus respuestas, respetando `--keep-last`. Antes de aplicar una limpieza, recuperá las páginas que quieras conservar.
 
 ## Límites y mantenimiento
 
@@ -259,8 +314,8 @@ Agregá `--unused-admissions` a ambos comandos para incluir las copias de plugin
 - El tiempo predeterminado de cada sesión del motor es 300 segundos. `--timeout` acepta de 5 a 1800. `--max-errors` acepta de 1 a 500. Los logs de 3 MiB o más, el cierre forzado, una salida truncada y las discrepancias de identidad invalidan el resultado.
 - Las copias anteriores a la versión 1.6 no incluyen los textos localizados: volvé a capturarlas para ver los nombres y poder crear parches.
 - Los comandos de consulta devuelven `0` en éxito, `1` ante fallos de ejecución y `2` ante sintaxis inválida. Solo `check` usa `3` para una auditoría completa con hallazgos. `conflict`, `conflicts` y `snapshot` siguen esa misma escala.
-- El bridge nunca escribe en tus plugins ni en la configuración de MO2. Los parches son archivos nuevos en la carpeta que elegiste.
-- La validación con el motor real cubrió hasta la versión 1.5, en Windows con Python 3.11, SSEEdit 4.1.5f, una instancia MO2 de prueba y plugins pequeños. Lo nuevo de la 1.6 se comprobó con el intérprete de SSEEdit sobre un modelo del motor: antes de usarlo en una partida, probá una vista previa y revisá el primer parche en SSEEdit.
+- Los plugins de origen y la configuración de MO2 permanecen intactos. La salida admite ESP nuevos y reemplazos autorizados de los creados por el puente.
+- La validación con el motor real cubrió hasta la versión 1.5, en Windows con Python 3.11, SSEEdit 4.1.5f, una instancia MO2 de prueba y plugins pequeños. Los cambios de 1.6 y 2.0 se ensayaron con el intérprete de SSEEdit sobre un modelo del motor. Antes de usarlos en una partida, probá una vista previa y revisá el primer parche en SSEEdit.
 
 ### Problemas de inicio y diálogos
 
@@ -296,7 +351,7 @@ sudo apt-get install fp-compiler fp-units-base fp-units-fcl git
 export XEDIT_SIM_HOST=$(python tests/simulador/construir.py /tmp/xedit-sim | tail -1)
 python -B -m unittest discover -s tests
 ```
- GitHub Actions ejecuta las pruebas de Windows en Python 3.11, 3.12 y 3.13 y las pruebas portables en Linux con Python 3.11. Para validar con el motor real, repetí el primer chequeo con un plugin conocido y contrastá el informe con SSEEdit.
+El flujo de GitHub Actions está configurado para ejecutar las pruebas de Windows en Python 3.11, 3.12 y 3.13 y las pruebas portables en Linux con Python 3.11. Para validar con el motor real, repetí el primer chequeo con un plugin conocido y contrastá el informe con SSEEdit.
 
 Para repetir los controles de calidad de CI en tu entorno de desarrollo, ejecutá
 

@@ -13,10 +13,20 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO
 
-from . import labgate
+from . import fsx, labgate
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "config.json"
+
+
+def order_matches(loaded: object, expected: list[str]) -> bool:
+    """Solo se admite, como extra, una instancia del módulo interno SkyrimSE.exe."""
+    if not isinstance(loaded, list) or not all(isinstance(n, str) for n in loaded):
+        return False
+    names = [n.lower() for n in loaded]
+    if "skyrimse.exe" in names:
+        names.remove("skyrimse.exe")
+    return names == [n.lower() for n in expected]
 
 
 class PendingFiles:
@@ -70,9 +80,7 @@ class PendingFiles:
                 if stat.S_ISDIR(current.st_mode):
                     path.rmdir()
                 elif current.st_nlink == 1:
-                    if current.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
-                        path.chmod(stat.S_IWRITE)
-                    path.unlink()
+                    fsx.unlink_copy(path, original)
             except FileNotFoundError:
                 continue
             except (OSError, labgate.IntegrityChanged) as exc:
@@ -101,7 +109,13 @@ class Profile:
 class Config:
     root: Path
     identity: dict
-    audit_only = True
+
+    @property
+    def audit_only(self) -> bool:
+        from . import publication
+
+        return publication.settings(self) is None
+
     game = "sse"
     game_flag = "-SSE"
     # Un orden de carga grande tarda varios minutos en abrirse: el límite tiene que cubrirlo.
@@ -119,7 +133,7 @@ class Config:
         return self.root / "work"
 
     def status(self):
-        from . import authoring, win32uia
+        from . import authoring, publication, win32uia
         from .admission import _index, _snapshot_index
 
         index = _index(self)
@@ -128,7 +142,8 @@ class Config:
         return {
             "game": self.game,
             "engine": "SSEEdit 4.1.5f",
-            "audit_only": True,
+            "audit_only": writing is None,
+            "permissions": publication.permissions(self),
             "dialog_preference": "uia" if win32uia.preferred() else "ctypes",
             "profiles": sorted(index["targets"]),
             "last": index["last"],

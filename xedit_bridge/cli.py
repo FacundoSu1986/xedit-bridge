@@ -20,9 +20,9 @@ def _emit(result: RunResult, as_json: bool) -> int:
         "ok": result.ok,
         "duration_s": round(result.duration, 2),
         "session": str(result.session) if result.session else None,
-        "data": safety.sanitize(result.data),
+        "data": safety.complete(result.data),
     }
-    errors = safety.sanitize(result.errors)
+    errors = safety.complete(result.errors)
     if errors:
         payload["errors"] = errors
     if as_json:
@@ -38,7 +38,9 @@ def _emit(result: RunResult, as_json: bool) -> int:
                 print(tail, file=sys.stderr)
     if not result.ok:
         return 1
-    if result.data.get("authority") and not result.data.get("clean"):
+    if (result.data.get("authority") or "cycle_edges" in result.data) and not result.data.get(
+        "clean"
+    ):
         return 3
     return 0
 
@@ -75,6 +77,49 @@ def build_parser() -> argparse.ArgumentParser:
     _sub(sub, "status", "show configuration and environment")
     _sub(sub, "selftest", "run a trivial script and report the engine state")
     _sub(sub, "plugins", "list loaded plugins")
+    _sub(sub, "capabilities", "operaciones, límites y permisos efectivos de MCP")
+    resolver = _sub(sub, "resolve", "resolver identificador, versión y ganador")
+    resolver.add_argument("ident")
+    resolver.add_argument("--plugin")
+    schema = _sub(sub, "schema", "definiciones del motor y campos observados en un registro")
+    origen = schema.add_mutually_exclusive_group()
+    origen.add_argument("--signature")
+    origen.add_argument("--ident")
+    schema.add_argument("--plugin")
+    schema.add_argument("--path")
+    schema.add_argument("--max-children", type=int, default=200)
+    compare = _sub(sub, "compare", "comparar dos versiones o registros de la misma firma")
+    compare.add_argument("left")
+    compare.add_argument("right")
+    compare.add_argument("--left-plugin")
+    compare.add_argument("--right-plugin")
+    dep = _sub(sub, "dependencies", "dependencias de un plugin en ambas direcciones")
+    dep.add_argument("plugin")
+    diff = _sub(sub, "snapshot-diff", "comparar los manifiestos de dos capturas")
+    diff.add_argument("base")
+    active = _sub(
+        sub, "verify-patch", "verificar un parche publicado después de activarlo y recapturar"
+    )
+    active.add_argument("plugin")
+    batch = _sub(sub, "batch-read", "procesar un archivo JSON de lecturas en una sola sesión")
+    batch.add_argument("requests", type=Path)
+    cycles = _sub(
+        sub, "list-cycles", "comprobar referencias circulares en las listas de nivel ganadoras"
+    )
+    cycles.add_argument("--limit", type=int, default=50, help="máximo de ejemplos de ciclo")
+    for command in (compare, dep, diff, active, batch, cycles):
+        command.add_argument("--snapshot", help="ID de la captura, por defecto la última")
+    scan = _sub(sub, "scan", "buscar por índice incluidos los registros anidados")
+    scan.add_argument("signature", nargs="?", default="*")
+    scan.add_argument("--parent", help="Plugin.esp:FormID del registro padre")
+    scan.add_argument("--plugin")
+    scan.add_argument(
+        "--where", type=Path, help="archivo JSON con condiciones sobre registros y campos"
+    )
+    scan.add_argument("--edid-like")
+    scan.add_argument("--name-like")
+    scan.add_argument("--limit", type=int, default=100)
+    scan.add_argument("--field", action="append", default=[])
 
     q = _sub(sub, "query", "list records of a signature")
     q.add_argument("signature")
@@ -103,6 +148,7 @@ def build_parser() -> argparse.ArgumentParser:
     rf.add_argument("ident", help="Plugin.esp:000804, FormID (hex) or EditorID")
     rf.add_argument("--plugin")
     rf.add_argument("--limit", type=int, default=100)
+    rf.add_argument("--direction", choices=("incoming", "outgoing"), default="incoming")
 
     c = _sub(sub, "check", "run native CheckForErrors on an admitted plugin")
     c.add_argument("--plugin")
@@ -114,6 +160,11 @@ def build_parser() -> argparse.ArgumentParser:
     cf.add_argument("--field", action="append", default=[], help="element path to compare")
     cf.add_argument("--max-nodes", type=int, default=400)
     cf.add_argument("--snapshot", help="snapshot id (default: last admission/snapshot)")
+
+    for command in (r, e, rf, cf, scan, schema):
+        command.add_argument(
+            "--offset", type=int, default=0, help="next_offset of the previous page"
+        )
 
     cs = _sub(sub, "conflicts", "list records of a signature that have overrides")
     cs.add_argument("signature", help="4-char record signature, e.g. WEAP")
@@ -163,16 +214,38 @@ def build_parser() -> argparse.ArgumentParser:
 
     en = _sub(sub, "enable-ai", "permitir que la IA cree parches nuevos en una carpeta")
     en.add_argument(
+        "--allow-replace", action="store_true", help="permitir también rehacer los parches propios"
+    )
+    en.add_argument(
         "--output",
         type=Path,
         required=True,
         help="carpeta propia para los parches, por ejemplo <MO2>\\mods\\Parches IA",
     )
-    _sub(sub, "disable-ai", "volver al modo de solo lectura")
+    en.add_argument(
+        "--require-approval",
+        action="store_true",
+        help="exigir una aprobación local para cada vista previa",
+    )
+    _sub(sub, "disable-ai", "revocar escritura y recaptura por MCP")
+    rf = _sub(
+        sub, "enable-refresh", "permitir recaptura por MCP sin habilitar escritura de plugins"
+    )
+    rf.add_argument(
+        "--prune", action="store_true", help="retirar capturas antiguas, conservar las dos últimas"
+    )
+    _sub(sub, "disable-refresh", "revocar recaptura por MCP")
+    info = _sub(sub, "preview-info", "revisar el informe y plan completos")
+    info.add_argument("--id", required=True)
+    approve = _sub(sub, "approve-preview", "aprobar la huella del informe revisado")
+    approve.add_argument("--id", required=True)
+    approve.add_argument("--review-token", required=True)
+    _sub(sub, "recover-publication", "reconciliar una publicación interrumpida")
 
     pa = _sub(sub, "patch", "crear un parche nuevo a partir de un plan JSON")
     pa.add_argument("plan", type=Path, help="archivo JSON (ver docs/PARCHES.md)")
     pa.add_argument("--preview", action="store_true", help="verificar sin guardar el parche")
+    pa.add_argument("--snapshot", help="ID de la captura seleccionada")
     pa.add_argument("--replace", action="store_true", help="rehacer un parche creado acá")
     pa.add_argument("--output", type=Path, help="carpeta (por defecto, la de enable-ai)")
 
@@ -227,6 +300,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="incluir todos los snapshots menos el último",
     )
+    clean.add_argument(
+        "--mcp-history",
+        action="store_true",
+        help="incluir los trabajos MCP terminados y sus respuestas antiguas respetando --keep-last",
+    )
     clean.add_argument("--apply", action="store_true", help="eliminar los elementos seleccionados")
 
     _sub(sub, "mcp", "run the MCP server on stdio")
@@ -272,8 +350,15 @@ def _execute(args: argparse.Namespace) -> int:
     if args.cmd == "clean":
         from .maintenance import clean
 
-        report = clean(cfg, args.keep_last, args.unused_admissions, args.apply, args.old_snapshots)
-        print(json.dumps(safety.sanitize(report), indent=2))
+        report = clean(
+            cfg,
+            args.keep_last,
+            args.unused_admissions,
+            args.apply,
+            args.old_snapshots,
+            mcp_history=args.mcp_history,
+        )
+        print(json.dumps(safety.complete(report), indent=2))
         return 0 if report["ok"] else 1
 
     if args.cmd == "admit-snapshot":
@@ -285,7 +370,7 @@ def _execute(args: argparse.Namespace) -> int:
             )
         except (ValueError, OSError, RuntimeError, KeyError) as exc:
             result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-        print(json.dumps(safety.sanitize(result), indent=2))
+        print(json.dumps(safety.complete(result), indent=2))
         return 0 if result.get("ok") else 1
 
     if args.cmd == "export":
@@ -298,32 +383,119 @@ def _execute(args: argparse.Namespace) -> int:
             name=args.name,
             timeout=args.timeout,
         )
-        print(json.dumps(safety.sanitize(report), indent=2, ensure_ascii=False))
+        print(json.dumps(safety.complete(report), indent=2, ensure_ascii=False))
         return 0 if report.get("ok") else 1
+
+    if args.cmd in (
+        "enable-refresh",
+        "disable-refresh",
+        "preview-info",
+        "approve-preview",
+        "recover-publication",
+    ):
+        from . import publication, review
+
+        if args.cmd == "preview-info":
+            result = review.inspect(cfg, args.id)
+        elif args.cmd == "approve-preview":
+            result = review.approve(cfg, args.id, args.review_token)
+        elif args.cmd == "recover-publication":
+            publication.recover(cfg)
+            result = {"ok": True}
+        else:
+            result = publication.allow_refresh(
+                cfg, args.cmd == "enable-refresh", prune=getattr(args, "prune", False)
+            )
+        print(json.dumps(safety.complete(result), indent=2, ensure_ascii=False))
+        return 0
 
     if args.cmd in ("enable-ai", "disable-ai"):
         from . import authoring
 
         if args.cmd == "enable-ai":
-            permission = authoring.enable(cfg, args.output.absolute())
+            permission = authoring.enable(
+                cfg,
+                args.output.absolute(),
+                allow_replace=args.allow_replace,
+                approval=args.require_approval,
+            )
         else:
             permission = authoring.disable(cfg)
         permission["next"] = "Reiniciá el cliente de IA para que vea el cambio."
-        print(json.dumps(safety.sanitize(permission), indent=2, ensure_ascii=False))
+        print(json.dumps(safety.complete(permission), indent=2, ensure_ascii=False))
         return 0
 
     ops = Ops(cfg)
+    if args.cmd == "capabilities":
+        from .mcp_server import capabilities
+
+        return _emit(RunResult(True, data=capabilities(cfg)), args.json)
+    if args.cmd == "resolve":
+        return _emit(ops.resolve(args.ident, args.plugin, args.profile, args.timeout), args.json)
+    if args.cmd == "schema":
+        return _emit(
+            ops.schema(
+                ident=args.ident,
+                signature=args.signature,
+                plugin=args.plugin,
+                path=args.path,
+                max_children=args.max_children,
+                profile=args.profile,
+                timeout=args.timeout,
+                offset=args.offset,
+            ),
+            args.json,
+        )
+    if args.cmd in {
+        "compare",
+        "dependencies",
+        "snapshot-diff",
+        "batch-read",
+        "verify-patch",
+        "list-cycles",
+        "patch",
+    }:
+        if args.profile and args.snapshot and args.snapshot != args.profile:
+            raise ValueError("--profile y --snapshot difieren")
+        args.snapshot = args.snapshot or args.profile
+    if args.cmd == "compare":
+        return _emit(
+            ops.compare(
+                {"ident": args.left, "plugin": args.left_plugin},
+                {"ident": args.right, "plugin": args.right_plugin},
+                args.snapshot,
+                args.timeout,
+            ),
+            args.json,
+        )
+    if args.cmd in ("dependencies", "snapshot-diff"):
+        from . import inspection
+
+        data = (
+            inspection.dependencies(cfg, args.plugin, args.snapshot)
+            if args.cmd == "dependencies"
+            else inspection.snapshot_diff(cfg, args.base, args.snapshot)
+        )
+        return _emit(RunResult(True, data=data), args.json)
+    if args.cmd == "batch-read":
+        requests = json.loads(args.requests.read_text(encoding="utf-8-sig"))
+        return _emit(ops.batch_read(requests, args.snapshot, args.timeout), args.json)
+    if args.cmd == "list-cycles":
+        return _emit(ops.list_cycles(args.limit, args.snapshot, args.timeout), args.json)
+    if args.cmd == "verify-patch":
+        return _emit(ops.verify_patch(args.plugin, args.snapshot, args.timeout), args.json)
     if args.cmd == "patch":
         plan = json.loads(args.plan.read_text(encoding="utf-8-sig"))
         patched = ops.patch(
             plan,
             preview=args.preview,
+            snapshot_id=args.snapshot,
             replace=args.replace,
             timeout=args.timeout,
             output=args.output.absolute() if args.output else None,
             progress=lambda stage: print(f"[{stage}]", file=sys.stderr),
         )
-        print(json.dumps(safety.sanitize(patched.data), indent=2, ensure_ascii=False))
+        print(json.dumps(safety.complete(patched.data), indent=2, ensure_ascii=False))
         return 0 if patched.ok else 1
     if args.cmd == "refresh-snapshot":
         return _emit(ops.refresh_snapshot(args.keep), args.json)
@@ -336,6 +508,7 @@ def _execute(args: argparse.Namespace) -> int:
                 path=args.path,
                 plugin=args.plugin,
                 max_children=args.max_children,
+                offset=args.offset,
                 profile=args.profile,
                 timeout=args.timeout,
             ),
@@ -345,6 +518,8 @@ def _execute(args: argparse.Namespace) -> int:
         return _emit(
             ops.references(
                 args.ident,
+                direction=args.direction,
+                offset=args.offset,
                 plugin=args.plugin,
                 limit=args.limit,
                 profile=args.profile,
@@ -353,18 +528,26 @@ def _execute(args: argparse.Namespace) -> int:
             args.json,
         )
     if args.cmd == "status":
-        print(json.dumps(safety.sanitize(cfg.status()), indent=2))
+        print(json.dumps(safety.complete(cfg.status()), indent=2))
         return 0
 
     if args.cmd == "selftest":
         return _emit(ops.selftest(args.profile, args.timeout), args.json)
     if args.cmd == "plugins":
         return _emit(ops.plugins(args.profile, args.timeout), args.json)
-    if args.cmd == "query":
+    if args.cmd in ("query", "scan"):
         fields = [(f, f) for f in args.field]
+        where = None
+        if getattr(args, "where", None):
+            where = json.loads(args.where.read_text(encoding="utf-8-sig"))
+            if not isinstance(where, dict):
+                raise ValueError("--where requires a JSON object")
         return _emit(
             ops.query(
                 args.signature,
+                indexed=args.cmd == "scan",
+                parent=getattr(args, "parent", None),
+                where=where,
                 plugin=args.plugin,
                 edid_contains=args.edid_like,
                 name_contains=args.name_like,
@@ -382,6 +565,7 @@ def _execute(args: argparse.Namespace) -> int:
                 args.ident,
                 plugin=args.plugin,
                 max_nodes=args.max_nodes,
+                offset=args.offset,
                 profile=args.profile,
                 timeout=args.timeout,
             ),
@@ -405,6 +589,7 @@ def _execute(args: argparse.Namespace) -> int:
                 plugin=args.plugin,
                 fields=fields,
                 max_nodes=args.max_nodes,
+                offset=args.offset,
                 profile=args.profile,
                 snapshot_id=args.snapshot,
                 timeout=args.timeout,

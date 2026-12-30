@@ -15,7 +15,7 @@ from typing import Any
 
 from . import config as cfgmod
 from . import dialogs as dialog_policy
-from . import labgate, locks, pascal, procs, win32gui
+from . import jobs, labgate, locks, pascal, procs, win32gui
 
 #: Tiempo para que el motor termine de escribir result.json antes de cerrarlo (modo creación).
 RESULT_GRACE = 20.0
@@ -108,6 +108,7 @@ class Bridge:
         session = None
         result = None
         try:
+            jobs.checkpoint()
             timeout = self.cfg.bound_timeout(timeout)
             self.acquire_data(mutex, timeout)
             session = self._prepare(profile)
@@ -196,6 +197,7 @@ class Bridge:
             proc, job = self._launch(cmd, warnings)
         except OSError as exc:
             return RunResult(ok=False, session=session, error=f"contained launch failed: {exc}")
+        peak: int | None = None
         stop = threading.Event()
         seen: list[str] = []
         try:
@@ -228,6 +230,7 @@ class Bridge:
         deadline = started + timeout
         try:
             while True:
+                jobs.checkpoint()
                 if observed is not None:
                     observed.poll()
                 if time.monotonic() >= deadline:
@@ -299,7 +302,8 @@ class Bridge:
                     _kill(proc)
             finally:
                 if job is not None:
-                    job.close()  # terminates anything still inside the job
+                    peak = job.close()  # terminates anything still inside the job
+                    jobs.observe_peak(peak)
             watcher.join(timeout=2)
             if watcher.is_alive():
                 seen.append("fatal: dialog watcher did not terminate")
@@ -381,6 +385,8 @@ class Bridge:
             and (kill_after_sentinel or not any(event.startswith("fatal:") for event in seen))
         )
 
+        if type(peak) is int and peak > 0:
+            data["peak_job_memory_bytes"] = peak
         if not run_ok:
             data["ok"] = False
         if seen and isinstance(data, dict):

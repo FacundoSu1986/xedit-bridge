@@ -7,12 +7,12 @@ import time
 from typing import NamedTuple
 
 from . import config as cfgmod
-from . import fsx, pascal
+from . import filters, fsx, pascal, safety
 from . import proposal as proposal_mod
 from .runner import Bridge, RunResult
 
 #: 8 hex digits = an absolute (load-order) FormID, e.g. 05000804
-HEX8_RE = re.compile(r"^(?:0x|\$)?[0-9a-fA-F]{8}$")
+HEX8_RE = re.compile(r"^(?:0[xX]|\$)?[0-9a-fA-F]{8}$")
 #: a local FormID typed without its plugin, e.g. 012EB7
 LOCAL_RE = re.compile(r"^[0-9][0-9a-fA-F]{3,5}$")
 #: plugin:localid, e.g. Example.esp:000804
@@ -44,6 +44,8 @@ def _text(name: str, value: str | None, limit: int) -> str:
         return ""
     if not isinstance(value, str):
         raise ValueError(f"{name} must be a string")
+    if safety.clean_text(value) != value or any(c in value for c in "\r\n\t"):
+        raise ValueError(f"{name} must not contain control or invisible characters")
     if len(value) > limit:
         raise ValueError(f"{name} is too long ({len(value)} > {limit} characters)")
     return value
@@ -90,6 +92,20 @@ def parse_ident(ident: str, plugin: str | None = None) -> tuple[str | None, str,
     return plugin, "edid", ident
 
 
+def stable_key(value: str) -> str:
+    """Identidad independiente de la posición del plugin en el orden de carga."""
+    owner, kind, local = parse_ident(value)
+    digits = local.lower().removeprefix("$").removeprefix("0x")
+    if (
+        not owner
+        or not owner.lower().endswith((".esp", ".esm", ".esl"))
+        or kind != "formid"
+        or len(digits) > 6
+    ):
+        raise ValueError("Expected a stable Plugin.esp:localID")
+    return f"{owner}:{digits.upper().zfill(6)}"
+
+
 def _in_order(prof, requested: str | None) -> str | None:
     """Nombre del plugin tal como está en la copia, o error si no forma parte de ella."""
     if requested is None:
@@ -101,15 +117,16 @@ def _in_order(prof, requested: str | None) -> str | None:
 
 
 def _signature(value: str) -> str:
-    if not isinstance(value, str) or not SIGNATURE_RE.match(value):
+    if not isinstance(value, str) or not SIGNATURE_RE.fullmatch(value):
         raise ValueError("signature must be 4 letters/digits, e.g. WEAP")
     return value.upper()
 
 
 #: Claves propias del informe: un campo con ese nombre las pisaría.
 RESERVED_FIELDS = frozenset(
-    "absent count deleted edid file formid identical_to_master is_master is_winner level "
-    "load_order master_file override_count sig winner_file".split()
+    "absent read_errors count deleted edid file formid identical_to_master is_master is_winner level "
+    "load_order master_file override_count sig winner_file record_key origin_file local_id "
+    "wins parents injected grid grid_source position".split()
 )
 
 
@@ -234,9 +251,23 @@ class Ops:
         same = snapshot.entries[listed]["sha256"] == admitted.entries[admitted.target]["sha256"]
         return snapshot if same or _captured(snapshot) >= _captured(admitted) else admitted
 
-    def _run(self, body: str, prof, timeout: int | None, **options) -> RunResult:
-        """Ejecutar una consulta y anotar de qué copia salió la respuesta."""
-        result = self.bridge.run(body, prof, timeout, **options)
+    def _run(
+        self, body: str, prof, timeout: int | None, *, own_order_report: bool = False, **options
+    ) -> RunResult:
+        """Verificar cada lectura. Lotes y diagnósticos comprueban su propio orden."""
+        probe = prof.snapshot_id is not None and not own_order_report
+        result = self.bridge.run(
+            pascal.ORDER_PROBE + body if probe else body, prof, timeout, **options
+        )
+        if probe:
+            loaded = result.data.pop("observed_order", None)
+            if result.ok and not cfgmod.order_matches(loaded, prof.load_order or prof.plugins):
+                result.ok = False
+                result.error = "The engine load order differs from the selected snapshot"
+                result.data = {"snapshot_id": prof.snapshot_id, "order_matches": False, "ok": False}
+                return result
+            if result.ok:
+                result.data["order_matches"] = True
         if result.ok:
             result.data["snapshot_id"] = prof.snapshot_id
             result.data["copy"] = prof.data_path.parent.name
@@ -246,7 +277,7 @@ class Ops:
         return self.bridge.run(pascal.body_selftest(), self._profile(profile), timeout)
 
     def plugins(self, profile: str | None = None, timeout: int | None = None) -> RunResult:
-        return self.bridge.run(pascal.body_plugins(), self._profile(profile), timeout)
+        return self._run(pascal.body_plugins(), self._profile(profile), timeout)
 
     def query(
         self,
@@ -259,10 +290,19 @@ class Ops:
         timeout: int | None = None,
         name_contains: str | None = None,
         offset: int = 0,
+        indexed: bool = False,
+        parent: str | None = None,
+        where: dict | None = None,
     ) -> RunResult:
         """Records of one type. Without a plugin, the winning ones of the whole load order."""
         try:
-            sig = _signature(signature)
+            sig = "*" if indexed and signature == "*" else _signature(signature)
+            ancestor = None
+            if parent is not None:
+                own, kind, value = parse_ident(parent, None)
+                if not own or kind != "formid":
+                    raise ValueError("parent requires Plugin.esp:localID")
+                ancestor = (own, kind, value)
             limit = _bounded("limit", limit, LIMIT_RANGE)
             offset = _bounded("offset", offset, OFFSET_RANGE)
             edid_contains = _text("edid_contains", edid_contains, MAX_IDENT)
@@ -270,18 +310,34 @@ class Ops:
             fields = _validate_fields(fields)
             plugin = _plugin_name(plugin)
             prof = self._profile(profile, plugin)
+            if where is not None and not indexed:
+                raise ValueError("where requires scan")
+            where = filters.normalize(where, prof)
             target = _in_order(prof, plugin)
             if target is None and prof.snapshot_id is None:
                 target = prof.target  # Una admisión existe para auditar su objetivo.
         except ValueError as exc:
             return RunResult(ok=False, error=str(exc))
-        body = pascal.body_query(sig, target, edid_contains, limit, fields, name_contains, offset)
+        body = pascal.body_query(
+            sig,
+            target,
+            edid_contains,
+            limit,
+            fields,
+            name_contains,
+            offset,
+            indexed,
+            ancestor,
+            where,
+        )
         return self._paged(self._run(body, prof, timeout), offset)
 
     @staticmethod
     def _paged(result: RunResult, offset: int) -> RunResult:
         if result.ok and result.data.get("truncated"):
-            result.data["next_offset"] = offset + int(result.data.get("count") or 0)
+            count = int(result.data.get("page_count", result.data.get("count")) or 0)
+            if count:
+                result.data["next_offset"] = offset + count
         return result
 
     def contents(
@@ -305,18 +361,20 @@ class Ops:
         max_nodes: int = 400,
         profile: str | None = None,
         timeout: int | None = None,
+        offset: int = 0,
     ) -> RunResult:
         """Full element tree of one record: the plugin's version or the winning one."""
         try:
+            offset = _bounded("offset", offset, OFFSET_RANGE)
             max_nodes = _bounded("max_nodes", max_nodes, NODES_RANGE)
             at = self._locate(ident, plugin, profile)
         except ValueError as exc:
             return RunResult(ok=False, error=str(exc))
-        body = pascal.body_record(at.value, at.kind, at.plugin, max_nodes, at.version)
+        body = pascal.body_record(at.value, at.kind, at.plugin, max_nodes, at.version, offset)
         result = self._run(body, at.prof, timeout)
         for item in result.data.get("record") or []:
             self._note_version(item)
-        return result
+        return self._paged(result, offset)
 
     @staticmethod
     def _note_version(item: dict) -> None:
@@ -353,17 +411,59 @@ class Ops:
         max_children: int = 200,
         profile: str | None = None,
         timeout: int | None = None,
+        offset: int = 0,
     ) -> RunResult:
         """One element of a record: value, accepted options, flags, link and children."""
         try:
+            offset = _bounded("offset", offset, OFFSET_RANGE)
             max_children = _bounded("max_children", max_children, LIMIT_RANGE)
             path = _path(path)
             at = self._locate(ident, plugin, profile)
         except ValueError as exc:
             return RunResult(ok=False, error=str(exc))
-        body = pascal.body_element(at.value, at.kind, at.plugin, path, max_children, at.version)
+        body = pascal.body_element(
+            at.value, at.kind, at.plugin, path, max_children, at.version, offset
+        )
         result = self._run(body, at.prof, timeout)
         self._note_version(result.data)
+        return self._paged(result, offset)
+
+    def resolve(
+        self,
+        ident: str,
+        plugin: str | None = None,
+        profile: str | None = None,
+        timeout: int | None = None,
+    ) -> RunResult:
+        at = self._locate(ident, plugin, profile)
+        return self._run(
+            pascal.body_resolve(at.value, at.kind, at.plugin, at.version), at.prof, timeout
+        )
+
+    def schema(
+        self,
+        ident: str | None = None,
+        path: str | None = None,
+        signature: str | None = None,
+        plugin: str | None = None,
+        profile: str | None = None,
+        timeout: int | None = None,
+        max_children: int = 200,
+        offset: int = 0,
+    ) -> RunResult:
+        from . import schema
+
+        if ident is not None:
+            if signature is not None:
+                raise ValueError("Pass ident or signature, not both")
+            result = self.element(ident, path, plugin, max_children, profile, timeout, offset)
+        else:
+            if path is not None or plugin or offset:
+                raise ValueError("path, plugin and offset require ident")
+            sig = _signature(signature) if signature is not None else ""
+            result = self._run(pascal.body_definitions(sig), self._profile(profile), timeout)
+        if result.ok:
+            schema.describe(result.data)
         return result
 
     def references(
@@ -373,9 +473,14 @@ class Ops:
         limit: int = 100,
         profile: str | None = None,
         timeout: int | None = None,
+        offset: int = 0,
+        direction: str = "incoming",
     ) -> RunResult:
         """Records that use this one."""
         try:
+            offset = _bounded("offset", offset, OFFSET_RANGE)
+            if direction not in ("incoming", "outgoing"):
+                raise ValueError("direction must be incoming or outgoing")
             limit = _bounded("limit", limit, LIMIT_RANGE)
             at = self._locate(ident, plugin, profile)
         except ValueError as exc:
@@ -385,12 +490,14 @@ class Ops:
         # El motor antepone la ruta tal cual al nombre del archivo: 'r' es un prefijo.
         folder = self.cfg.work_dir / "refcache"
         self._tidy_cache(folder, 30 * 86400)
-        body = pascal.body_references(at.value, at.kind, at.plugin, limit)
+        body = pascal.body_references(
+            at.value, at.kind, at.plugin, limit, at.version, offset, direction
+        )
         result = self._run(body, at.prof, timeout, cache=folder / "r")
         if not result.ok:
             # Una sesión interrumpida puede dejar un archivo a medias.
             self._tidy_cache(folder, 0)
-        return result
+        return self._paged(result, offset)
 
     @staticmethod
     def _tidy_cache(folder, older_than: float) -> None:
@@ -440,21 +547,25 @@ class Ops:
         profile: str | None = None,
         snapshot_id: str | None = None,
         timeout: int | None = None,
+        offset: int = 0,
     ) -> RunResult:
         """Override chain + winner + per-field diff for one record."""
         try:
+            offset = _bounded("offset", offset, OFFSET_RANGE)
             max_nodes = _bounded("max_nodes", max_nodes, NODES_RANGE)
             fields = _validate_fields(fields)
             at = self._locate(ident, plugin, profile, snapshot_id)
         except ValueError as exc:
             return RunResult(ok=False, error=str(exc))
-        body = pascal.body_conflict(at.value, at.kind, at.plugin, fields, max_nodes)
+        body = pascal.body_conflict(
+            at.value, at.kind, at.plugin, fields, max_nodes, at.version, offset
+        )
         result = self._run(body, at.prof, timeout)
         if result.ok and isinstance(result.data.get("versions"), list):
             paths = [path for _key, path in fields]
             result.data["diff"] = diff_versions(result.data["versions"], paths)
             result.data["fields"] = paths
-        return result
+        return self._paged(result, offset)
 
     def conflicts(
         self,
@@ -484,6 +595,109 @@ class Ops:
         body = pascal.body_conflicts_scan(sig, target, limit, fields, real_only, offset)
         return self._paged(self._run(body, prof, timeout), offset)
 
+    def compare(
+        self, left: dict, right: dict, snapshot_id: str | None = None, timeout: int | None = None
+    ) -> RunResult:
+        from . import inspection
+
+        return inspection.compare(self, left, right, snapshot_id, timeout)
+
+    def verify_patch(
+        self, name: str, snapshot_id: str | None = None, timeout: int | None = None
+    ) -> RunResult:
+        """Comprobar el efecto tras activar y recapturar, sin asumir que la carpeta está activa."""
+        from . import admission, publication
+
+        prof = admission.snapshot_for(self.cfg, snapshot_id)
+        target = _in_order(prof, _plugin_name(name))
+        if not target:
+            raise ValueError("Expected a published plugin name")
+        entry = publication.ledger(self.cfg).get(target.lower())
+        if not entry or not entry.get("records"):
+            raise ValueError("No verified record inventory for this patch")
+        if prof.entries[target]["sha256"] != entry["sha256"]:
+            return RunResult(
+                False,
+                data={"artifact_matches": False, "snapshot_id": prof.snapshot_id},
+                error="The active file differs from the verified patch",
+            )
+        result = self._run(pascal.body_active(target), prof, timeout, own_order_report=True)
+        if not result.ok:
+            return result
+        data = result.data
+        loaded = data.pop("loaded_order", [])
+        order = [n.lower() for n in loaded if isinstance(n, str) and n.lower() != "skyrimse.exe"]
+        after = entry["must_load_after"]
+        records = data["records"]
+        actual = {r["record_key"].casefold(): r["sig"] for r in records}
+        lost = [r for r in records if r.get("wins") is not True or r.get("deleted")]
+        planned = entry["records"]
+        valid = actual == {k.casefold(): sig for k, sig in planned.items()} and len(actual) == len(
+            records
+        )
+        matches = cfgmod.order_matches(loaded, prof.plugins)
+        late = [
+            n
+            for n in after
+            if n.lower() not in order
+            or target.lower() not in order
+            or order.index(n.lower()) >= order.index(target.lower())
+        ]
+        header = (
+            data.get("light") is entry["light"]
+            and (prof.masters or {}).get(target) == entry["masters"]
+        )
+        result.ok = valid and matches and not lost and not late and header
+        data.update(
+            ok=result.ok,
+            artifact_matches=True,
+            artifact_sha256=entry["sha256"],
+            all_win=not lost and valid,
+            lost=lost,
+            inventory_matches=valid,
+            order_matches=matches,
+            missing_or_late=late,
+            header_matches=header,
+        )
+        if not result.ok:
+            result.error = "Check patch inventory, header, load order and winning overrides"
+        return result
+
+    def list_cycles(
+        self, limit: int = 50, snapshot_id: str | None = None, timeout: int | None = None
+    ) -> RunResult:
+        """Analizar todas las listas ganadoras en la misma sesión."""
+        from . import admission, leveled
+
+        limit = _bounded("limit", limit, (1, 200))
+        prof = admission.snapshot_for(self.cfg, snapshot_id)
+        result = self._run(
+            leveled.BODY, prof, timeout, own_order_report=True, prelude=leveled.PRELUDE
+        )
+        graph = result.data.pop("list_graph", {})
+        if not result.ok:
+            result.data.update(clean=False, coverage_complete=False)
+            return result
+        loaded = result.data.pop("loaded_order", [])
+        try:
+            if not cfgmod.order_matches(loaded, prof.plugins):
+                raise ValueError("Engine loaded a different order")
+            result.data.update(leveled.analyze(graph, limit))
+        except ValueError as exc:
+            result.ok = False
+            result.error = str(exc)
+            result.data.update(ok=False, clean=False, coverage_complete=False)
+        return result
+
+    def batch_read(
+        self, requests: list, snapshot_id: str | None = None, timeout: int | None = None
+    ) -> RunResult:
+        from . import admission, batch
+
+        prof = admission.snapshot_for(self.cfg, snapshot_id)
+        tasks = batch.compile_tasks(self, prof, requests)
+        return batch.run(self, prof, tasks, timeout)
+
     def snapshot(
         self,
         profile: str | None = None,
@@ -497,7 +711,7 @@ class Ops:
             prof = self._profile(profile, snapshot_id=snapshot_id)
         except ValueError as exc:
             return RunResult(ok=False, error=str(exc))
-        result = self._run(pascal.body_load_order(), prof, timeout)
+        result = self._run(pascal.body_load_order(), prof, timeout, own_order_report=True)
         if result.ok:
             info = None
             if prof.snapshot_id:
@@ -523,9 +737,7 @@ class Ops:
             loaded = [
                 str(item.get("name", "")).lower() for item in result.data.get("load_order") or []
             ]
-            wanted = [name.lower() for name in prof.plugins]
-            # El motor agrega su módulo interno (SkyrimSE.exe), que no es un plugin.
-            matches = [name for name in loaded if not name.endswith(".exe")] == wanted
+            matches = cfgmod.order_matches(loaded, prof.plugins)
             result.data["order_matches"] = matches
             if not matches:
                 result.data.setdefault("warnings", []).append(
@@ -553,16 +765,30 @@ class Ops:
         timeout: int | None = None,
         output=None,
         progress=None,
+        snapshot_id: str | None = None,
     ) -> RunResult:
         """Create a new plugin from a plan, verified before it is published."""
         from . import authoring
 
         if not isinstance(preview, bool) or not isinstance(replace, bool):
             return RunResult(ok=False, error="preview and replace must be true or false")
+        if preview:
+            from . import review
+
+            report = review.prepare(
+                self.cfg,
+                plan,
+                replace=replace,
+                snapshot_id=snapshot_id,
+                timeout=timeout,
+                progress=progress,
+            )
+            return RunResult(ok=bool(report["ok"]), data=report)
         report = authoring.build(
             self.cfg,
             plan,
             preview=preview,
+            snapshot_id=snapshot_id,
             replace=replace,
             timeout=timeout,
             output=output,
@@ -570,15 +796,34 @@ class Ops:
         )
         return RunResult(ok=bool(report["ok"]), data=report)
 
-    def refresh_snapshot(self, keep: int = 2) -> RunResult:
+    def refresh_snapshot(self, keep: int | None = 2, *, grant: dict | None = None) -> RunResult:
         """Repeat the last capture so new queries see the current mods."""
-        from . import admission, maintenance
+        from . import admission, maintenance, publication
+
+        def validate() -> None:
+            if grant is not None and publication.refresh_grant(self.cfg) != grant:
+                raise ValueError("Permiso de recaptura revocado")
+
+        def validate_prune() -> None:
+            validate()
+            if grant is not None and not grant["prune"]:
+                raise ValueError("Permiso para retirar capturas no concedido")
+            if admission._snapshot_index(self.cfg)["last"] != data["snapshot_id"]:
+                raise ValueError("Cambió la captura elegida")
 
         try:
-            data = admission.recapture(self.cfg)
-            data["removed_snapshots"] = maintenance.prune_snapshots(self.cfg, keep)
+            validate()
+            data = admission.recapture(self.cfg, validate=validate)
         except (ValueError, OSError, RuntimeError) as exc:
             return RunResult(ok=False, error=str(exc))
+        data["removed_snapshots"] = []
+        if keep is not None:
+            try:
+                data["removed_snapshots"] = maintenance.prune_snapshots(
+                    self.cfg, keep, validate=validate_prune
+                )
+            except (ValueError, OSError, RuntimeError) as exc:
+                data["warnings"].append(f"Captura guardada. Limpieza pendiente. {exc}")
         return RunResult(ok=True, data=data)
 
     # -- Fase 3: propuestas de decisiones (metadata local, sin escritura) ---

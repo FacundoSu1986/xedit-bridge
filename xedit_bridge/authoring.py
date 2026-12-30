@@ -14,30 +14,45 @@ que eligió la persona con ``bridge.py enable-ai``. Etapas:
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections import Counter
 from collections.abc import Callable
-from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from . import admission, authoring_pas, fsx, labgate, native, ops
-from .config import Config, Profile
-from .patch import Staging, _finish, _normalize_value, _stage, lost_text, publish
+from . import (
+    admission,
+    authoring_pas,
+    fsx,
+    labgate,
+    leveled,
+    locks,
+    native,
+    ops,
+    publication,
+    safety,
+    schema,
+)
+from .config import Config, Profile, order_matches
+from .patch import Staging, _finish, _normalize_value, _stage, lost_text
 from .runner import Bridge, RunResult
 
-SETTINGS = "authoring.json"
-LEDGER = "authored.json"
+SETTINGS = publication.SETTINGS
+LEDGER = publication.LEDGER
+settings = publication.settings
+enable = publication.enable
+disable = publication.disable
+_ledger = publication.ledger
 
 MAX_RECORDS = 200
 MAX_EDITS = 2000
 MAX_NODES = 20_000
 MAX_VALUE = 8192
-MAX_REPORTED = 60
 
-ACTIONS = ("set", "flags", "add", "remove", "copy")
+ACTIONS = ("set", "flags", "add", "remove", "move", "copy", "default")
 OPS = ("override", "copy", "new")
 #: Registros que necesitan una celda, un mundo o un diálogo contenedor: el motor no los
 #: puede crear sueltos. Sí se pueden copiar o modificar a partir de uno existente.
@@ -49,80 +64,9 @@ _NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\- ]{0,63}\.esp", re.IGNORECASE)
 _KEY_RE = re.compile(r"[A-Za-z0-9_\-]{1,64}")
 _EDID_RE = re.compile(r"[A-Za-z0-9_]{1,128}")
 _PLUGIN_REF_RE = re.compile(r"(?i)[^\\/:*?\"<>|]+\.es[pml]:(?:0x)?[0-9a-f]{1,6}")
-_FORMID_RE = re.compile(r"\b[0-9A-Fa-f]{8}\b")
 _INDEX_RE = re.compile(r"\[\d+\]")
 #: Datos que el motor recalcula al escribir el archivo; no son contenido del mod.
 _BOOKKEEPING = ("version control info", "data size")
-
-
-# --------------------------------------------------------------------------- permiso local
-
-
-def settings(cfg: Config) -> dict[str, Any] | None:
-    """Permiso de escritura dado por la persona en esta instalación, o ``None``."""
-    path = cfg.root / SETTINGS
-    fsx.physical(path)
-    if not path.is_file():
-        return None
-    data = fsx.read(path)
-    if (
-        not isinstance(data, dict)
-        or data.get("format") != 1
-        or not isinstance(data.get("output"), str)
-        or not Path(data["output"]).is_absolute()
-    ):
-        raise ValueError("Permiso de escritura inválido. Ejecutá 'bridge.py enable-ai' otra vez.")
-    return data
-
-
-def _ledger(cfg: Config) -> dict[str, dict]:
-    path = cfg.root / LEDGER
-    fsx.physical(path)
-    data = fsx.read(path) if path.is_file() else {}
-    if not isinstance(data, dict):
-        raise ValueError(f"{LEDGER} inválido")
-    return data
-
-
-def _plugins_in(folder: Path) -> list[Path]:
-    return sorted(
-        p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in (".esp", ".esm", ".esl")
-    )
-
-
-def enable(cfg: Config, output: Path) -> dict[str, Any]:
-    """Permitir que el cliente MCP cree parches, solo dentro de ``output``."""
-    output = Path(output)
-    if not output.is_absolute():
-        raise ValueError("La carpeta de salida debe ser una ruta absoluta")
-    fsx.physical(output)
-    if output.resolve().is_relative_to(cfg.root.resolve()):
-        raise ValueError("La carpeta de salida no puede estar dentro de .bridge")
-    if output.is_dir():
-        plugins = _plugins_in(output)
-        if any(p.name.lower() == "skyrim.esm" for p in plugins):
-            raise ValueError(
-                "Esa es la carpeta Data del juego. Elegí una carpeta propia para los parches, "
-                "por ejemplo un mod nuevo de MO2: <MO2>\\mods\\Parches IA"
-            )
-        ledger = _ledger(cfg)
-        foreign = [p.name for p in plugins if p.name.lower() not in ledger]
-        if foreign:
-            raise ValueError(
-                "La carpeta de salida ya tiene plugins de otro origen ("
-                + ", ".join(foreign[:5])
-                + "). Elegí una carpeta vacía."
-            )
-    output.mkdir(parents=True, exist_ok=True)
-    fsx.replace(cfg.root / SETTINGS, {"format": 1, "output": str(output)})
-    return {"ok": True, "enabled": True, "output": str(output)}
-
-
-def disable(cfg: Config) -> dict[str, Any]:
-    path = cfg.root / SETTINGS
-    fsx.physical(path)
-    path.unlink(missing_ok=True)
-    return {"ok": True, "enabled": False}
 
 
 # --------------------------------------------------------------------------- plan
@@ -146,6 +90,11 @@ def _known(item: Any, where: str, allowed: tuple[str, ...]) -> dict:
 
 def _string(value: Any, where: str, limit: int) -> str:
     _need(isinstance(value, str), where, "must be a string")
+    _need(
+        safety.clean_text(value) == value,
+        where,
+        "has control characters or an invalid surrogate",
+    )
     _need(len(value) <= limit, where, f"too long ({len(value)} > {limit} characters)")
     return value
 
@@ -155,7 +104,14 @@ def _segments(path: Any, where: str) -> list[str]:
     segs = text.split("\\")
     _need(bool(text) and all(segs), where, "path is empty or has empty segments")
     _need(not any(set(seg) == {"."} for seg in segs), where, "relative segments are not allowed")
-    if segs[0].lower() == "record header":
+    first = segs[0].strip().casefold()
+    _need(
+        first.split(" - ", 1)[0] != "edid" and first != "editor id",
+        where,
+        "use editor_id on a new record, never edit EDID directly",
+    )
+    _need(first != "[0]", where, "cannot edit the record header by index")
+    if first == "record header":
         _need(
             len(segs) == 2 and segs[1].lower() == "record flags",
             where,
@@ -199,11 +155,11 @@ def _plain(raw: Any, where: str, keys: set[str]) -> dict[str, Any]:
     if isinstance(raw, bool):
         raise PlanError(f"{where}: use the option name or 0/1, not true/false")
     if isinstance(raw, (int, float)):
+        _need(not isinstance(raw, float) or math.isfinite(raw), where, "expected a finite number")
         return {"value": repr(raw)}
     text = _string(raw, where, MAX_VALUE)
     if text.startswith("@") or _PLUGIN_REF_RE.fullmatch(text.strip()):
         return {"ref": _reference(text, where, keys)}
-    _need(not re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", text), where, "has control characters")
     return {"value": text}
 
 
@@ -215,23 +171,78 @@ def _names(raw: Any, where: str) -> list[str]:
 
 def _edit(raw: Any, where: str, keys: set[str], own: dict | None) -> dict[str, Any]:
     """``own`` es el registro original cuando el plan hace una copia nueva."""
-    allowed = ("action", "path", "value", "ref", "fields", "on", "off", "from", "record")
+    allowed = (
+        "action",
+        "path",
+        "value",
+        "ref",
+        "fields",
+        "on",
+        "off",
+        "from",
+        "record",
+        "expected",
+        "expected_ref",
+        "text",
+        "unique",
+        "all_matches",
+        "combine_counts",
+        "index",
+        "to_index",
+        "template",
+    )
     item = _known(raw, where, allowed)
     action = item.get("action", "set")
     _need(action in ACTIONS, where, f"action must be one of {', '.join(ACTIONS)}")
     segs = _segments(item.get("path"), where)
+    if action == "remove" and len(segs) > 1 and re.fullmatch(r"\[[0-9]+\]", segs[-1]):
+        _need("index" not in item, where, "give the index only once")
+        item = {**item, "index": int(segs.pop()[1:-1])}
+    if segs[0].strip().casefold() == "record header":
+        _need(action == "flags", where, "only flags can be changed in the record header")
     out: dict[str, Any] = {"action": action, "path": "\\".join(segs), "segs": segs}
     used = {"action", "path"}
-    if action == "set":
-        out.update(_value(item, where, keys))
-        used |= {"value", "ref"}
+    if "expected_ref" in item:
+        _need(
+            action == "set" and "ref" in item and "text" not in item,
+            where,
+            "expected_ref requires set with ref",
+        )
+        try:
+            out["expected_ref"] = ops.stable_key(item["expected_ref"])
+        except ValueError as exc:
+            raise PlanError(f"{where}.expected_ref: {exc}") from None
+        used.add("expected_ref")
+    if "expected" in item:
+        _need(
+            action in ("set", "copy", "flags", "remove", "default"),
+            where,
+            "expected requires an existing field",
+        )
+        out["expected"] = _string(item["expected"], where + ".expected", MAX_VALUE)
+        used.add("expected")
+    if action == "default":
+        _need("expected" in item, where, "default requires the existing value in expected")
+    elif action == "set":
+        if "text" in item:
+            out.update(value=_string(item["text"], where + ".text", MAX_VALUE), text_only=True)
+            used.add("text")
+        else:
+            out.update(_value(item, where, keys))
+            used |= {"value", "ref"}
     elif action == "flags":
         out["on"], out["off"] = (
             _names(item.get("on"), f"{where}.on"),
             _names(item.get("off"), f"{where}.off"),
         )
         _need(bool(out["on"] or out["off"]), where, "needs 'on' and/or 'off' flag names")
-        if segs[0].lower() == "record header":
+        _need(
+            not {n.strip().casefold() for n in out["on"]}
+            & {n.strip().casefold() for n in out["off"]},
+            where,
+            "contradictory flags",
+        )
+        if segs[0].strip().casefold() == "record header":
             _need(
                 "deleted" not in {name.strip().lower() for name in out["on"]},
                 where,
@@ -239,6 +250,21 @@ def _edit(raw: Any, where: str, keys: set[str], own: dict | None) -> dict[str, A
             )
         used |= {"on", "off"}
     elif action == "add":
+        if "template" in item:
+            selected = _string(item["template"], where + ".template", ops.MAX_PATH)
+            _need(
+                bool(selected.strip()) and not any(c in selected for c in "\n\r\t"),
+                where,
+                "invalid template name",
+            )
+            out["template"] = selected
+            used.add("template")
+        unique = item.get(
+            "unique", segs[-1].casefold() in ("leveled list entries", "kwda", "kwda - keywords")
+        )
+        _need(isinstance(unique, bool), where, "unique must be true or false")
+        out["unique"] = unique
+        used.add("unique")
         if "fields" in item:
             fields = item["fields"]
             _need(isinstance(fields, dict) and 0 < len(fields) <= 64, where, "'fields' is empty")
@@ -247,13 +273,49 @@ def _edit(raw: Any, where: str, keys: set[str], own: dict | None) -> dict[str, A
                 {
                     "path": "\\".join(_segments(name, f"{where}.fields")),
                     "segs": _segments(name, f"{where}.fields"),
-                    **_plain(value, f"{where}.fields[{name!r}]", keys),
+                    **(
+                        _value(value, f"{where}.fields[{name!r}]", keys)
+                        if isinstance(value, dict) and set(value) == {"ref"}
+                        else _plain(value, f"{where}.fields[{name!r}]", keys)
+                    ),
                 }
                 for name, value in fields.items()
             ]
         else:
             out.update(_value(item, where, keys))
+        if "combine_counts" in item:
+            _need(type(item["combine_counts"]) is bool, where, "combine_counts must be boolean")
+            used.add("combine_counts")
+            if item["combine_counts"]:
+                fields = item.get("fields", {})
+                count = fields.get(r"CNTO\Count")
+                _need(
+                    segs == ["Items"]
+                    and not unique
+                    and set(fields) == {r"CNTO\Item", r"CNTO\Count"}
+                    and type(count) is int
+                    and 0 < count <= 2147483647
+                    and any(
+                        f["path"] == r"CNTO\Item" and "ref" in f and "null" not in f["ref"]
+                        for f in out["fields"]
+                    ),
+                    where,
+                    "combine_counts needs a positive CNTO count and a single item reference",
+                )
+                out["combine_counts"] = True
         used |= {"value", "ref", "fields"}
+    elif action == "move" or (action == "remove" and "index" in item):
+        for column in ("index", "to_index") if action == "move" else ("index",):
+            index = item.get(column)
+            _need(
+                type(index) is int and 0 <= index < MAX_NODES,
+                where,
+                f"{column} must be a zero-based index below {MAX_NODES}",
+            )
+            out[column] = index
+            used.add(column)
+        if action == "move":
+            _need(out["index"] != out["to_index"], where, "move requires different positions")
     elif action == "remove":
         if "value" in item or "ref" in item:
             found = _value(item, where, keys)
@@ -264,6 +326,10 @@ def _edit(raw: Any, where: str, keys: set[str], own: dict | None) -> dict[str, A
                 "element give only its path",
             )
             out.update(found)
+            if "all_matches" in item:
+                _need(type(item["all_matches"]) is bool, where, "all_matches must be boolean")
+                out["all_matches"] = item["all_matches"]
+                used.add("all_matches")
         used |= {"value", "ref"}
     else:
         out["from"] = ""
@@ -292,7 +358,10 @@ def compile_plan(plan: Any) -> dict[str, Any]:
     if "." + name.rpartition(".")[2].lower() not in (".esp", ".esm", ".esl"):
         name += ".esp"
     _need(
-        bool(_NAME_RE.fullmatch(name)),
+        bool(_NAME_RE.fullmatch(name))
+        and not re.fullmatch(
+            r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", name.split(".", 1)[0].rstrip(), re.I
+        ),
         "plan.name",
         "use letters, digits, spaces, dots, - or _ and the extension .esp",
     )
@@ -311,7 +380,7 @@ def compile_plan(plan: Any) -> dict[str, Any]:
         _need(isinstance(raw, dict), where, "must be an object")
         key = raw.get("key", f"r{i + 1}")
         _need(isinstance(key, str) and bool(_KEY_RE.fullmatch(key)), where, "invalid 'key'")
-        _need(key not in keys, where, f"key {key!r} is repeated")
+        _need(key.lower() not in {k.lower() for k in keys}, where, f"key {key!r} is repeated")
         keys.append(key)
     known, total, compiled = set(keys), 0, []
     for i, raw in enumerate(records):
@@ -348,12 +417,24 @@ def compile_plan(plan: Any) -> dict[str, Any]:
             _need(bool(_EDID_RE.fullmatch(edid)), where, "needs a unique 'editor_id' (A-Z, 0-9, _)")
         elif edid:
             raise PlanError(f"{where}: changing the EditorID of an existing record breaks scripts")
-        edits = item.get("edits") or []
+        edits = item.get("edits", [])
         _need(isinstance(edits, list), where, "'edits' must be a list")
         total += len(edits)
         _need(total <= MAX_EDITS, "plan", f"at most {MAX_EDITS} edits")
         own = out.get("ident") if op == "copy" else None
         out["edits"] = [_edit(e, f"{where}.edits[{j}]", known, own) for j, e in enumerate(edits)]
+        assigned = set()
+        for edit in out["edits"]:
+            if edit.get("combine_counts"):
+                _need(
+                    op == "new" and out["sig"] == "COBJ",
+                    where,
+                    "combine_counts only applies to new recipes",
+                )
+            if edit["action"] in ("set", "default"):
+                path = tuple(seg.strip().casefold() for seg in edit["segs"])
+                _need(path not in assigned, where, "duplicate set for " + edit["path"])
+                assigned.add(path)
         _need(
             bool(edits) or op != "override" or bool(out["from"]),
             where,
@@ -363,8 +444,8 @@ def compile_plan(plan: Any) -> dict[str, Any]:
     return {
         "patch": name,
         "light": light,
-        "author": _string(plan.get("author") or "", "plan.author", 200),
-        "description": _string(plan.get("description") or "", "plan.description", 1000),
+        "author": _string(plan.get("author", ""), "plan.author", 200),
+        "description": _string(plan.get("description", ""), "plan.description", 1000),
         "max_nodes": MAX_NODES,
         "records": compiled,
     }
@@ -377,17 +458,21 @@ def _content(nodes: list[dict]) -> list[tuple[str, str]]:
     """(ruta, valor) de un registro, sin los datos que el motor recalcula al guardar."""
     out = []
     for node in nodes:
+        if node.get("read_error"):
+            raise PlanError("Unreadable value at " + str(node.get("p", "")))
         path = str(node.get("p", ""))
-        if path and not any(word in path.lower() for word in _BOOKKEEPING):
-            out.append((path, _normalize_value(str(node.get("v", "")))))
+        if not path or (
+            path.lower().startswith("record header\\")
+            and any(word in path.lower() for word in _BOOKKEEPING)
+        ):
+            continue
+        value = str(node.get("v", ""))
+        out.append((path, _normalize_value(value) if node.get("reference") else value))
     return out
 
 
-def _canonical(pairs: list[tuple[str, str]]) -> Any:
-    """Árbol comparable: el orden de las entradas de una lista no cuenta, su contenido sí.
-
-    El motor reordena las listas ordenadas (keywords, ingredientes) al guardar.
-    """
+def _canonical(pairs: list[tuple[str, str]], sorted_paths: frozenset[str] = frozenset()) -> Any:
+    """Solo se ignora el orden donde xEdit declara una lista que ordena al guardar."""
     root: dict[str, Any] = {"v": "", "c": {}}
     for path, value in pairs:
         node = root
@@ -395,33 +480,27 @@ def _canonical(pairs: list[tuple[str, str]]) -> Any:
             node = node["c"].setdefault(seg, {"v": "", "c": {}})
         node["v"] = value
 
-    def freeze(node: dict) -> Any:
-        children = [(_INDEX_RE.sub("[]", k), freeze(c)) for k, c in node["c"].items()]
-        return (node["v"], tuple(sorted(children, key=repr)))
+    def freeze(node: dict, path: str) -> Any:
+        children = []
+        for seg, child in node["c"].items():
+            key = "[]" if path in sorted_paths and _INDEX_RE.fullmatch(seg) else seg
+            children.append((key, freeze(child, f"{path}\\{seg}" if path else seg)))
+        return node["v"], tuple(sorted(children, key=repr))
 
-    return freeze(root)
+    return freeze(root, "")
+
+
+def _tree(nodes: list[dict]) -> Any:
+    return _canonical(_content(nodes), frozenset(n["p"] for n in nodes if n.get("sorted")))
 
 
 def changes(before: list[dict], after: list[dict]) -> list[dict[str, str]]:
-    """Diferencias legibles entre dos versiones de un registro."""
-    old, new = _content(before), _content(after)
-
-    def loose(pair: tuple[str, str]) -> tuple[str, str]:
-        return _INDEX_RE.sub("[]", pair[0]), pair[1]
-
-    common = Counter(map(loose, old)) & Counter(map(loose, new))
-
-    def rest(pairs: list[tuple[str, str]]) -> dict[str, str]:
-        budget = common.copy()
-        out = {}
-        for pair in pairs:
-            if budget[loose(pair)] > 0:
-                budget[loose(pair)] -= 1
-            else:
-                out[pair[0]] = pair[1]
-        return out
-
-    left, right = rest(old), rest(new)
+    """Diferencias por ruta, sin mezclar valores de dos entradas distintas."""
+    if _tree(before) == _tree(after):
+        return []
+    old, new = dict(_content(before)), dict(_content(after))
+    left = {p: v for p, v in old.items() if new.get(p) != v}
+    right = {p: v for p, v in new.items() if old.get(p) != v}
     result = []
     paths = [*right, *(p for p in left if p not in right)]
     for path in paths:
@@ -462,81 +541,174 @@ def _bad_counters(nodes: list[dict]) -> list[str]:
         if name in _COUNTERS:
             counter = f"{parent}\\{_COUNTERS[name]}" if parent else _COUNTERS[name]
             got = values.get(counter, "missing")
+            if name == "Leveled List Entries" and children[path] > 255:
+                problems.append("Leveled list exceeds LLCT capacity (255)")
             if got != str(children[path]):
                 problems.append(f"{counter} is {got} but the list has {children[path]} entries")
     return problems
 
 
 def _planned(path: str, record: dict) -> bool:
-    """¿El cambio cae dentro de un elemento que el plan pidió tocar?"""
-    top = path.split("\\")[0].lower()
-    if top.startswith("edid") and record["editor_id"]:
-        return True
-    if "count" in top or "formid" in path.lower():
+    """Aceptar la ruta solicitada, sus hijos y solo los contadores relacionados."""
+
+    def equivalent(seg, requested):
+        return seg == requested or (" - " in seg and requested in seg.split(" - ", 1))
+
+    actual = path.casefold().split("\\")
+    if actual[0].startswith("edid") and record["editor_id"]:
         return True
     for edit in record["edits"]:
-        first = edit["segs"][0].lower()
-        if top == first or top.startswith(first[:4] + " - ") or first.startswith(top[:4] + " - "):
+        wanted = [s.strip().casefold() for s in edit["segs"]]
+        if len(actual) >= len(wanted) and all(
+            equivalent(a, b) for a, b in zip(actual[: len(wanted)], wanted, strict=True)
+        ):
             return True
+        if edit["action"] in {"add", "remove", "copy"}:
+            for field, counter in _COUNTERS.items():
+                if (
+                    actual[-1] == counter.casefold()
+                    and equivalent(field.casefold(), wanted[-1])
+                    and len(actual) == len(wanted)
+                    and all(equivalent(a, b) for a, b in zip(actual[:-1], wanted[:-1], strict=True))
+                ):
+                    return True
     return False
 
 
-def _accepted(got: str, want: str) -> bool:
-    """¿El motor guardó el valor pedido? Los decimales se guardan con precisión simple."""
-    left, right = (" ".join(str(x).split()).lower() for x in (got, want))
-    if left == right:
+def _accepted(got: str, want: str, info: dict | None = None) -> bool:
+    """Enteros y textos exactos. Solo un float admite redondeo y un enum admite alias."""
+    if got == want:
         return True
-    try:
-        number = float(right)
-    except ValueError:
+    details = info or {}
+    if details.get("enum"):
+        if want.isdigit():
+            return details.get("native") == want
+        return got.strip().casefold() == want.strip().casefold()
+    if details.get("type") != "dtFloat":
         return False
     try:
-        stored = float(left)
+        left, right = float(got), float(want)
     except ValueError:
-        # Una opción pedida por número se muestra con su nombre.
-        return right.isdigit() and bool(left)
-    return abs(stored - number) <= 1e-5 * max(1.0, abs(number))
+        return False
+    return (
+        math.isfinite(left)
+        and math.isfinite(right)
+        and math.isclose(left, right, rel_tol=1e-6, abs_tol=5.1e-7)
+    )
 
 
 def _check_edits(record: dict, result: dict) -> list[str]:
     errors = []
 
-    def compare(want: dict, got: dict, where: str) -> None:
-        if "value" in want and not _accepted(got.get("after", ""), want["value"]):
+    def compare(want: dict, got: dict, where: str, prefix: str = "") -> None:
+        path = prefix + want["path"]
+        rule = schema.constraints(result.get("sig", ""), path)
+        if rule and rule["kind"] == "integer" and "value" in want:
+            low, high = rule["minimum"], rule["maximum"]
+            value = want["value"]
+            if not re.fullmatch(r"-?[0-9]{1,20}", value) or not low <= int(value) <= high:
+                errors.append(f"{where}: {path} outside integer range {low}..{high}")
+        if got.get("path") != want["path"] or "after" not in got:
+            errors.append(f"{where}: missing field result")
+        elif "value" in want and not _accepted(got["after"], want["value"], got):
             errors.append(
                 f"{where}: asked for {want['value']!r} but the engine stored {got.get('after', '')!r}"
             )
 
-    for j, (edit, got) in enumerate(zip(record["edits"], result.get("edits") or [], strict=False)):
+    received = result.get("edits") or []
+    if len(record["edits"]) != len(received):
+        return [f"record {record['key']}: missing or extra edit results"]
+    resolved: set[tuple[str, ...]] = set()
+    for j, (edit, got) in enumerate(zip(record["edits"], received, strict=True)):
         where = f"record {record['key']}, edit {j + 1} ({edit['path']})"
-        if edit["action"] in ("set", "add") and "fields" not in edit:
+        if edit["action"] != got.get("action") or edit["path"] != got.get("path"):
+            errors.append(f"{where}: mismatched edit result")
+            continue
+        if "expected_ref" in edit and got.get("before_ref") != edit["expected_ref"]:
+            errors.append(f"{where}: original reference was not verified")
+        if "template" in edit and got.get("template") != edit["template"]:
+            errors.append(f"{where}: unverified list template")
+        if "expected" in edit and got.get("before") != edit["expected"]:
+            errors.append(f"{where}: precondition was not verified")
+        if "index" in edit:
+            if (
+                got.get("index") != edit["index"]
+                or (edit["action"] == "remove" and got.get("removed") != 1)
+                or (edit["action"] == "move" and got.get("to_index") != edit["to_index"])
+            ):
+                errors.append(f"{where}: unverified list operation")
+        if edit["action"] == "default" and (
+            "after" not in got or got["after"] == got.get("before")
+        ):
+            errors.append(f"{where}: default did not change the field")
+        if edit["action"] in ("set", "copy", "flags", "remove", "move", "default"):
+            path = tuple(part.strip().casefold() for part in got.get("resolved", "").split("\\"))
+            if not path[0] or any(previous[: len(path)] == path for previous in resolved):
+                errors.append(
+                    f"{where}: unresolved or duplicate assignment which replaces a previous edit"
+                )
+            elif edit["action"] not in ("remove", "move"):
+                resolved.add(path)
+        if edit["action"] in ("set", "add", "flags") and "fields" not in edit:
             compare(edit, got, where)
-        for want, sub in zip(edit.get("fields") or [], got.get("fields") or [], strict=False):
-            compare(want, sub, f"{where}, field {want['path']}")
-        if edit["action"] == "copy" and got.get("want"):
-            pair = [got["want"], got.get("got") or [{}]]
-            roots = [_normalize_value(str(tree[0].get("v", ""))) for tree in pair]
-            trees = [_canonical(_content(tree)) for tree in pair]
-            if roots[0] != roots[1] or trees[0] != trees[1]:
+        wanted, returned = edit.get("fields") or [], got.get("fields") or []
+        if len(wanted) != len(returned):
+            errors.append(f"{where}: missing or extra fields")
+            continue
+        for want, sub in zip(wanted, returned, strict=True):
+            compare(want, sub, f"{where}, field {want['path']}", edit["path"] + "\\[]\\")
+        if edit["action"] == "copy":
+            if not got.get("want") or not got.get("got"):
+                errors.append(f"{where}: no copy result")
+                continue
+            pair = [got["want"], got["got"]]
+            roots = [str(tree[0].get("v", "")) for tree in pair]
+            if roots[0] != roots[1] or _tree(pair[0]) != _tree(pair[1]):
                 errors.append(f"{where}: the copied element is not the same as its source")
     return errors
 
 
-def _description(text: str) -> str:
-    # El índice de carga cambia entre sesiones con distintos plugins; el error es el mismo.
-    return " ".join(_FORMID_RE.sub("#", _normalize_value(text)).split())
+def _native_ids(profile: Profile, data: dict) -> dict[str, str]:
+    """Traducir los índices de la sesión nativa (solo dependencias) a sus propietarios."""
+    order = native._closure_for(profile, profile.target)
+    if not order_matches(data.get("loaded_plugins"), order):
+        return {}  # No atribuir un error previo si no se pudo determinar el orden exacto.
+    full = light = 0
+    indices = {}
+    for name in order:
+        with (profile.data_path / name).open("rb") as f:
+            header = f.read(12)
+        if name.lower().endswith(".esl") or int.from_bytes(header[8:], "little") & 0x200:
+            indices[f"FE{light:03X}"] = name
+            light += 1
+        else:
+            indices[f"{full:02X}"] = name
+            full += 1
+    return indices
+
+
+def _antecedents(results: list[dict]) -> Counter:
+    """Solo errores que persisten en el mismo elemento, con el mismo valor y diagnóstico."""
+    allowed: Counter = Counter()
+    for record in results:
+        if record.get("op") != "override":
+            continue
+
+        def identity(f):
+            return (f["relative"], f["description"], f["value"])
+
+        previous = Counter(identity(f) for f in record.get("inherited_errors", ()))
+        for f in record.get("remaining_errors", ()):
+            key = identity(f)
+            if previous[key] > 0:
+                previous[key] -= 1
+                allowed[
+                    (record["record_key"], record["sig"], f["path"].strip(), f["description"])
+                ] += 1
+    return allowed
 
 
 # --------------------------------------------------------------------------- ejecución
-
-
-def _published(cfg: Config, name: str, output: Path) -> dict | None:
-    """Entrada propia de un parche ya publicado que nadie modificó después."""
-    entry = _ledger(cfg).get(name.lower())
-    target = output / name
-    if not entry or not target.is_file() or fsx.sha(target) != entry.get("sha256"):
-        return None
-    return entry
 
 
 def _base(cfg: Config, prof: Profile, name: str) -> tuple[Profile, bool]:
@@ -587,6 +759,9 @@ def build(
         compiled = compile_plan(plan)
         report["name"] = compiled["patch"]
         cfg.bound_timeout(timeout)
+        allowed = None
+        if not preview:
+            publication.recover(cfg)
         if output is None and not preview:
             allowed = settings(cfg)
             if allowed is None:
@@ -594,6 +769,8 @@ def build(
                     "La escritura no está habilitada. La persona debe ejecutar: "
                     "bridge.py enable-ai --output <carpeta para los parches>"
                 )
+            if replace and not allowed["replace"]:
+                raise ValueError("Habilitá --allow-replace para reemplazar un parche")
             output = Path(allowed["output"])
     except (ValueError, OSError, fsx.IntegrityChanged) as exc:
         report["errors"].append(f"inputs: {exc}")
@@ -603,16 +780,18 @@ def build(
     fsx.physical(patch_root)
     patch_root.mkdir(parents=True, exist_ok=False)
     job = _Build(cfg, compiled, report, patch_root, timeout, progress or (lambda _stage: None))
-    try:
-        fsx.write(patch_root / "plan.json", plan)
-        job.run(snapshot_id, None if preview else output, replace)
-    except _Stop:
-        pass
-    except (ValueError, OSError, RuntimeError) as exc:
-        job.fail(job.stage, str(exc))
-    finally:
-        if job.staging is not None:
-            job.staging.discard()
+    # Cubrir también los intervalos entre sesiones, cuando Data no tiene motor.
+    with locks.exclusive(patch_root):
+        try:
+            fsx.write(patch_root / "plan.json", plan)
+            job.run(snapshot_id, None if preview else output, replace, allowed)
+        except _Stop:
+            pass
+        except (ValueError, OSError, RuntimeError) as exc:
+            job.fail(job.stage, str(exc))
+        finally:
+            if job.staging is not None:
+                job.staging.discard()
     report["report_path"] = str(patch_root / "report.json")
     return _finish(report, patch_root)
 
@@ -664,14 +843,16 @@ class _Build:
         return result.data
 
     # -- etapas
-    def run(self, snapshot_id: str | None, output: Path | None, replace: bool) -> None:
+    def run(
+        self, snapshot_id: str | None, output: Path | None, replace: bool, permission: dict | None
+    ) -> None:
         name = self.plan["patch"]
         self.enter("inputs")
         labgate.check_product(self.cfg)
         prof = admission.snapshot_for(self.cfg, snapshot_id)
         self.report["snapshot_id"] = prof.snapshot_id
         base, rebuilt = _base(self.cfg, prof, name)
-        previous = _published(self.cfg, name, output) if output else None
+        previous = publication.published(self.cfg, output / name) if output else None
         if output and (output / name).exists():
             if not replace:
                 self.stop(f"{name} already exists in {output}; use replace=true to rebuild it")
@@ -703,6 +884,19 @@ class _Build:
             self.stop("the engine did not report every planned record")
         problems = []
         for record, result in zip(self.plan["records"], results, strict=True):
+            if record["key"] != result.get("key") or record["op"] != result.get("op"):
+                problems.append("the engine returned an unexpected record")
+            if record["op"] == "override":
+                if (
+                    result.get("edid") != result.get("original_edid")
+                    or result.get("sig") != result.get("original_sig")
+                    or result.get("formid") != result.get("source_formid")
+                ):
+                    problems.append(f"record {record['key']}: the override changed identity")
+            elif result.get("edid") != record["editor_id"] or (
+                record["sig"] and record["sig"] != result.get("sig")
+            ):
+                problems.append(f"record {record['key']}: invalid new record identity")
             problems += _check_edits(record, result)
             lost = lost_text(result.get("after") or [])
             if lost:
@@ -720,16 +914,33 @@ class _Build:
         self.enter("native_check")
         self._native(results)
 
+        self.report["artifact_sha256"] = self.staging.entries[name]["sha256"]
+        if publication.digest(written) != self.report["artifact_sha256"]:
+            self.stop("verified bytes changed during validation")
         self.report["ok"] = True
         self._notes(results, base, rebuilt, prof)
         if output is None:
             self.report["next_steps"] = [
-                "Es una vista previa: no se guardó ningún plugin. Revisá 'records' y, si está "
-                "bien, creá el parche con el mismo plan."
+                "Vista previa sin publicar. Revisá todos los cambios, dependencias y avisos."
             ]
             return
         self.enter("publish")
-        self._publish(output / name, previous)
+
+        def revalidate():
+            labgate.check_product(self.cfg)
+            labgate.check_admitted(self.cfg, prof)
+
+        self.report["patch"] = publication.commit(
+            self.cfg,
+            self.root,
+            output / name,
+            self.staging.entries[name]["sha256"],
+            previous,
+            permission,
+            self.report,
+            revalidate=revalidate,
+        )
+        published_steps(self.report)
 
     def _describe(self, results: list[dict], masters: list[str]) -> None:
         name = self.plan["patch"]
@@ -748,18 +959,25 @@ class _Build:
                 item["record"] = f"{name}:{local.zfill(6)}"
             if result.get("source_file"):
                 item["based_on"] = result["source_file"]
-            diff = changes(result.get("before") or [], result.get("after") or [])
-            item["changes"] = diff[:MAX_REPORTED]
-            if len(diff) > MAX_REPORTED:
-                item["more_changes"] = len(diff) - MAX_REPORTED
+            if result.get("source_parents"):
+                item["container_formids"] = result["source_parents"]
             if record["op"] == "override":
-                if not diff:
+                item["record_key"] = result["record_key"]
+                item["previous_winner"] = result["previous_winner"]
+            diff = changes(result.get("before") or [], result.get("after") or [])
+            edited = diff
+            if "source_tree" in result:
+                edited = changes(result["source_tree"], result["after"])
+                item["source_changes"] = edited
+            item["changes"] = diff
+            if record["op"] in {"override", "copy"}:
+                if not diff and record["op"] == "override":
                     self.warnings.append(f"{record['key']}: el registro queda igual que antes")
-                outside = [c["path"] for c in diff if not _planned(c["path"], record)]
+                outside = [c["path"] for c in edited if not _planned(c["path"], record)]
                 if outside:
                     item["outside_plan"] = outside[:20]
-                    self.warnings.append(
-                        f"{record['key']}: el motor también cambió campos que el plan no nombra: "
+                    self.stop(
+                        f"record {record['key']}: changes outside the plan: "
                         + ", ".join(outside[:5])
                     )
             notes = [e["note"] for e in result.get("edits") or [] if e.get("note")]
@@ -768,51 +986,143 @@ class _Build:
             described.append(item)
         self.report["records"] = described
         self.report["masters"] = masters
-        self.report["light"] = self.plan["light"]
+        assert self.staging
+        with (self.staging.data / name).open("rb") as f:
+            flags = int.from_bytes(f.read(12)[8:], "little")
+        self.report["light"] = bool(flags & 0x200)
+        if self.report["light"] != self.plan["light"] or flags & (1 | 0x80):
+            self.stop("unexpected TES4 flags (ESL, ESM or localization)")
 
     def _verify(self, results: list[dict], created: dict) -> None:
         assert self.staging
         name = self.plan["patch"]
         formids = [str(r["formid"]) for r in results]
+        roots = {r["formid"] for r in results if r.get("sig") in leveled.SIGNATURES}
+        audit_lists = bool(roots)
         data = self.session(
             self.bridge.run(
-                authoring_pas.body_verify(name, formids, MAX_NODES),
+                authoring_pas.body_verify(name, formids, MAX_NODES, audit_lists),
                 self.staging.profile(),
                 timeout=self.timeout,
                 gate=partial(labgate.patch_transaction, allowed_new=()),
-                prelude=authoring_pas.PRELUDE,
+                prelude=authoring_pas.PRELUDE + (leveled.PRELUDE if audit_lists else ""),
             )
         )
+        if audit_lists:
+            try:
+                lists = leveled.analyze(data.get("list_graph", {}), 10, roots)
+            except ValueError as exc:
+                self.stop(str(exc))
+            self.report["leveled_lists"] = lists
+            if lists["cycle_edges"]:
+                self.stop(
+                    "Circular leveled list: "
+                    + " -> ".join(n["record_key"] for n in lists["cycles"][0])
+                )
+            if not lists["coverage_complete"]:
+                self.stop("Unresolved leveled list entries")
         problems = []
+        if data.get("tree_truncated"):
+            self.stop("incomplete record tree on verification")
+        for info in (created, data):
+            if not order_matches(info.get("loaded_order"), self.staging.order):
+                self.stop("engine load order differs from the selected snapshot")
+            if info.get("light") is not self.plan["light"] or info.get("esm") is not False:
+                self.stop("unexpected ESL or ESM flag")
+            if info.get("patch_masters") != self.report["masters"]:
+                self.stop("different patch masters")
+            for field in ("author", "description"):
+                if data.get(field) != created.get(field) or (
+                    self.plan[field] and info.get(field) != self.plan[field]
+                ):
+                    self.stop(f"unexpected header {field}")
         read = {str(r.get("formid")): r for r in data.get("records") or []}
+        if (
+            len(data.get("records") or []) != len(formids)
+            or len(set(formids)) != len(formids)
+            or set(formids) != set(read)
+        ):
+            self.stop("missing, duplicate or unexpected record identity")
         for record, result in zip(self.plan["records"], results, strict=True):
             stored = read.get(str(result["formid"])) or {}
             if stored.get("wins") is not True:
                 problems.append(f"record {record['key']} is not the winning version")
                 continue
-            want, got = _content(result.get("after") or []), _content(stored.get("tree") or [])
-            if _canonical(want) != _canonical(got):
+            if stored.get("parents", []) != result.get("source_parents", []):
+                problems.append(f"record {record['key']}: container changed on disk")
+            if stored.get("edid") != result.get("edid") or stored.get("sig") != result.get("sig"):
+                problems.append(f"record {record['key']}: signature or EditorID changed on disk")
+            if not stored.get("tree") or _tree(result.get("after") or []) != _tree(
+                stored.get("tree") or []
+            ):
                 diff = changes(result.get("after") or [], stored.get("tree") or [])
                 problems.append(
                     f"record {record['key']} was not stored as planned: "
                     + json.dumps(diff[:5], ensure_ascii=False)
                 )
-            known = _bad_counters(result.get("before") or [])
+            known = _bad_counters(result.get("before") or []) if record["op"] == "override" else []
             problems += [
                 f"record {record['key']}: {problem}"
                 for problem in _bad_counters(stored.get("tree") or [])
                 if problem not in known
             ]
-        if data.get("patch_record_count") != created.get("patch_record_count"):
-            problems.append("the written file has a different number of records")
+
+        def inventory(report):
+            records = report.get("inventory") or []
+            if any(r.get("deleted") is not False for r in records) or len(records) != report.get(
+                "patch_record_count"
+            ):
+                self.stop("invalid patch inventory or deleted records")
+            out = {r["formid"]: (r["record_key"], r["sig"]) for r in records}
+            if len(out) != len(records) or len({key.casefold() for key, _ in out.values()}) != len(
+                records
+            ):
+                self.stop("duplicate records")
+            return out
+
+        actual = inventory(data)
+        expected = {
+            item["formid"]: (item.get("record_key") or item.get("record"), item["signature"])
+            for item in self.report["records"]
+        }
+        if actual != inventory(created) or any(
+            actual.get(fid) != pair for fid, pair in expected.items()
+        ):
+            problems.append("patch records differ from the verified inventory")
+        parents = {p for rec in read.values() for p in rec.get("parents", [])}
+        extra = set(actual) - set(formids)
+        containers = []
+        for row in data["inventory"]:
+            fid = row["formid"]
+            if fid not in extra:
+                continue
+            if fid not in parents or row["sig"] not in {"WRLD", "CELL", "DIAL"}:
+                problems.append("unplanned records outside the required container chain")
+                continue
+            if (
+                not row.get("previous_winner")
+                or row["previous_winner"] == name
+                or row.get("was_deleted") is not False
+                or not row.get("before")
+                or not row.get("after")
+                or _tree(row["before"]) != _tree(row["after"])
+            ):
+                problems.append(
+                    "implicit container differs from its previous winner: " + row["record_key"]
+                )
+            containers.append(
+                {
+                    "record_key": row["record_key"],
+                    "signature": row["sig"],
+                    "previous_winner": row.get("previous_winner"),
+                }
+            )
         if problems:
             self.stop(*problems)
-        extra = int(data.get("patch_record_count") or 0) - len(results)
-        if extra > 0:
-            self.warnings.append(
-                f"El parche incluye {extra} registro(s) contenedor(es) (celda, mundo o diálogo) "
-                "que el motor necesita para los registros del plan."
-            )
+        if extra:
+            self.report["containers"] = sorted(extra)
+            self.report["container_records"] = containers
+            self.warnings.append(f"El parche incluye {len(extra)} registro(s) contenedor(es).")
         _stage(self.report, "verify", True, records=len(results))
 
     def _native(self, results: list[dict]) -> None:
@@ -841,16 +1151,27 @@ class _Build:
         )
         if not complete:
             self.stop(*(result.errors or ["incomplete CheckForErrors"]))
-        inherited = Counter(
-            _description(text) for r in results for text in r.get("inherited_errors") or []
-        )
+        findings = data.get("findings") or []
+        if data.get("clean") is not (not findings) or data.get("truncated"):
+            self.stop("inconsistent native findings")
+        inherited = _antecedents(results)
+        owners = _native_ids(self.staging.profile(), data) if findings else {}
         kept: list[str] = []
         caused: list[str] = []
-        for finding in data.get("findings") or []:
-            text = _description(str(finding.get("description", "")))
-            (kept if inherited[text] > 0 else caused).append(
-                f"{finding.get('path', '')} -> {finding.get('description', '')}"
-            )
+        for finding in findings:
+            fid = str(finding.get("formid", "")).upper()
+            cut = 5 if fid.startswith("FE") else 2
+            owner = owners.get(fid[:cut])
+            record_key = f"{owner}:{fid[cut:].zfill(6)}" if len(fid) == 8 and owner else None
+            path = str(finding.get("path", "")).strip()
+            description = finding.get("description")
+            key = (record_key, finding.get("signature"), path, description)
+            detail = f"{record_key or fid} {path} -> {description}"
+            if inherited[key] > 0:
+                inherited[key] -= 1
+                kept.append(detail)
+            else:
+                caused.append(detail)
         if caused:
             self.stop(*caused[:20])
         if kept:
@@ -861,7 +1182,10 @@ class _Build:
 
     def _notes(self, results: list[dict], base: Profile, rebuilt: bool, prof: Profile) -> None:
         name = self.plan["patch"]
-        sources = {str(r["source_file"]) for r in results if r.get("source_file")}
+        sources = {
+            str(r[k]) for r in results for k in ("source_file", "previous_winner") if r.get(k)
+        }
+        sources.update(r["previous_winner"] for r in self.report.get("container_records", []))
         needed = sources | set(self.report["masters"])
         self.report["must_load_after"] = [n for n in base.plugins if n in needed]
         order = list(prof.load_order or [])
@@ -883,35 +1207,13 @@ class _Build:
                 f"{prof.language})."
             )
 
-    def _publish(self, target: Path, previous: dict | None) -> None:
-        assert self.staging
-        name = self.plan["patch"]
-        sha256 = self.staging.entries[name]["sha256"]
-        if previous is not None:
-            backup = self.root / "previous.esp"
-            backup.write_bytes(target.read_bytes())
-            self.report["backup"] = str(backup)
-        try:
-            publish(self.staging.data / name, target, sha256, replace=previous is not None)
-        except (OSError, fsx.IntegrityChanged) as exc:
-            self.stop(f"could not write {target}: {exc}")
-        ledger = _ledger(self.cfg)
-        ledger[name.lower()] = {
-            "path": str(target),
-            "sha256": sha256,
-            "run": self.root.name,
-            "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        }
-        fsx.replace(self.cfg.root / LEDGER, ledger)
-        self.report["patch"] = {
-            "path": str(target),
-            "sha256": sha256,
-            "bytes": target.stat().st_size,
-        }
-        after = self.report["must_load_after"]
-        self.report["next_steps"] = [
-            f"Activá {name} en MO2" + (f", después de {after[-1]}." if after else "."),
-            "Actualizá el snapshot (xedit_refresh o 'bridge.py refresh-snapshot') para que las "
-            "próximas consultas incluyan el parche.",
-        ]
-        _stage(self.report, "publish", True, path=str(target))
+
+def published_steps(report: dict) -> None:
+    name = report["name"]
+    after = report["must_load_after"]
+    report["next_steps"] = [
+        f"Activá {name} en MO2" + (f", después de {after[-1]}." if after else "."),
+        "Actualizá el snapshot (xedit_refresh o 'bridge.py refresh-snapshot') para que las "
+        "próximas consultas incluyan el parche.",
+    ]
+    _stage(report, "publish", True, path=report["patch"]["path"])

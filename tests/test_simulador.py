@@ -10,7 +10,7 @@ from tests.simulador.ejecutar import TABLA, host, llamadas
 from tests.simulador.modelo import Modelo
 from tests.simulador.puente import perfil, simulado
 from tests.test_authoring import DANO, mundo
-from xedit_bridge import authoring_pas, ops, pascal
+from xedit_bridge import authoring_pas, leveled, ops, pascal, worker_pas
 from xedit_bridge import patch as patch_mod
 from xedit_bridge.config import Config
 
@@ -22,7 +22,13 @@ def programas():
     formid = ("12EB7", "formid", "Skyrim.esm")
     return {
         "selftest": pascal.body_selftest(),
-        "plugins": pascal.body_plugins(),
+        "active": pascal.body_active("P.esp"),
+        "list_cycles": leveled.BODY,
+        "worker": worker_pas.body("directorio/"),
+        "batch": pascal.body_batch(
+            [("plugins", pascal.body_plugins()), ("resolve", pascal.body_resolve(*formid))]
+        ),
+        "plugins": pascal.ORDER_PROBE + pascal.body_plugins(),
         "load_order": pascal.body_load_order(),
         "contents": pascal.body_contents("Skyrim.esm"),
         "query": pascal.body_query("WEAP", None, "iron", 10, CAMPOS, "espada", 2),
@@ -32,6 +38,13 @@ def programas():
         "record_version": pascal.body_record(*formid, 10, "Armas.esp"),
         "element": pascal.body_element(*formid, "DNAM - Data\\Flags"),
         "references": pascal.body_references(*formid),
+        "outgoing": pascal.body_references(*formid, direction="outgoing"),
+        "resolve": pascal.body_resolve(*formid),
+        "resolve_edid": pascal.body_resolve("IronSword", "edid", None),
+        "schema": pascal.body_definitions(),
+        "scan": pascal.body_query(
+            "REFR", None, indexed=True, parent=("Skyrim.esm", "formid", "1234")
+        ),
         "conflict": pascal.body_conflict(*formid, CAMPOS, 10),
         "conflicts": pascal.body_conflicts_scan("WEAP", None, 10, CAMPOS, True, 1),
         "patch_create": pascal.body_patch_create(
@@ -42,17 +55,42 @@ def programas():
         ),
         "create": authoring_pas.body_create("plan.json", "p.esp"),
         "verify": authoring_pas.body_verify("P.esp", ["00012EB7"], 100),
+        "verify_lists": authoring_pas.body_verify("P.esp", ["00012EB7"], 100, True),
     }
+
+
+def extra_de(nombre):
+    if nombre == "worker":
+        return worker_pas.prelude()
+    if nombre == "list_cycles":
+        return leveled.PRELUDE
+    if nombre == "verify_lists":
+        return authoring_pas.PRELUDE + leveled.PRELUDE
+    return authoring_pas.PRELUDE if nombre in ("create", "verify") else ""
 
 
 class Estatico(unittest.TestCase):
     """El intérprete no avisa de una función inexistente hasta que la ejecuta."""
 
+    def test_los_apostrofos_del_comentario_no_ocultan_llamadas(self):
+        codigo = """
+        function MiFuncion(x: Integer; var y: String): Boolean;
+        { aFile's own record or a master }
+        begin
+          t := FileByIndex(0);
+          Comprobar(Enlace(t, 'valor, con '' y { }'), Otro(x), ['texto', '()']);
+          (* Borrar(x) ' *)
+          // skipped quotation '
+          Result := MiFuncion(1, y);
+        end;"""
+        self.assertEqual(
+            llamadas(codigo),
+            [("FileByIndex", 1), ("Comprobar", 3), ("Enlace", 2), ("Otro", 1), ("MiFuncion", 2)],
+        )
+
     def test_cada_llamada_existe_y_recibe_la_cantidad_correcta_de_argumentos(self):
-        propias = authoring_pas.PRELUDE
         for nombre, cuerpo in programas().items():
-            extra = propias if nombre in ("create", "verify") else ""
-            codigo = pascal.render(cuerpo, "salida.json", "0" * 16, extra)
+            codigo = pascal.render(cuerpo, "salida.json", "0" * 16, extra_de(nombre))
             conocidas = {n.lower(): a for n, a in TABLA["funciones"].items()}
             conocidas |= {n.lower(): [a] for n, a in TABLA["nativas"].items()}
             for funcion, args in re.findall(
@@ -129,6 +167,33 @@ class Consultas(unittest.TestCase):
         self.assertEqual(clave["formid"], "FE000802")
         self.assertEqual(self.datos("record", "FE000802")["record"][0]["edid"], "ClaveLigera")
 
+    def test_formid_en_disco_y_en_orden_de_carga_de_una_version(self):
+        ligera = self.datos("record", "Ligero.esp:802")["record"][0]
+        self.assertEqual(ligera["file_formid"], "01000802")
+        self.assertEqual(ligera["fixed_formid"], "01000802")
+        self.assertEqual(ligera["formid"], "FE000802")
+        self.assertEqual(ligera["record_key"], "Ligero.esp:000802")
+        override = self.datos("record", "IronSword")["record"][0]
+        self.assertEqual(override["file"], "Armas.esp")
+        self.assertEqual(override["file_formid"], "00012EB7")
+        self.assertEqual(override["vcs1"], "00000000")
+        self.assertEqual(override["vcs2"], "00000000")
+
+    def test_posicion_efectiva_es_distinta_del_indice_y_del_bit_esl(self):
+        for datos, clave in (
+            (self.datos("plugins"), "plugins"),
+            (self.datos("snapshot"), "load_order"),
+        ):
+            archivos = datos[clave]
+            self.assertEqual([x["file_slot"] for x in archivos], ["00", "01", "FE 000", "02"])
+            self.assertEqual([x["light_slot"] for x in archivos], [False, False, True, False])
+            self.assertEqual(archivos[-1]["load_order"], 3)
+            self.assertNotIn("can_be_esl", archivos[-1])
+        ligero = self.datos("contents", "Ligero.esp")
+        self.assertTrue(ligero["light"])
+        self.assertTrue(ligero["light_slot"])
+        self.assertEqual(ligero["file_slot"], "FE 000")
+
     def test_un_formid_ajeno_no_devuelve_otro_registro(self):
         # 01012EB7 comparte los seis dígitos locales con Skyrim.esm:012EB7.
         for ident in ("01012EB7", "02012EB7", "Armas.esp:0ABCDE", "FE0FF800"):
@@ -180,6 +245,25 @@ class Consultas(unittest.TestCase):
         self.assertIn("Non-playable", json.dumps(marcas))
         clave = self.datos("element", "IronSword", "KWDA - Keywords\\[0]")
         self.assertIn("WeapTypeSword", json.dumps(clave))
+
+    def test_un_enlace_a_otro_elemento_no_se_presenta_como_registro(self):
+        from unittest.mock import patch
+
+        from tests.simulador.modelo import Motor
+
+        normal = Motor.f_linksto
+
+        def local(motor, e):
+            if e and e.d.firma == "FULL":
+                return {"r": motor.ref(e.dueno.hijo("EDID"))}
+            return normal(motor, e)
+
+        with patch.object(Motor, "f_linksto", local):
+            datos = self.datos("element", "IronSword", "FULL")
+            self.assertIn("EDID", datos["linked_path"])
+            self.assertNotIn("links_to", datos)
+            arbol = self.datos("record", "IronSword")["record"][0]["tree"]
+            self.assertTrue(any("EDID" in n.get("linked_path", "") for n in arbol))
 
     def test_referencias(self):
         datos = self.datos("references", "Skyrim.esm:12EB7")

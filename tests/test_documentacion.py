@@ -1,5 +1,6 @@
 """Los ejemplos de la documentación tienen que funcionar tal como están escritos."""
 
+import importlib
 import json
 import re
 import shlex
@@ -9,7 +10,7 @@ from pathlib import Path
 from xedit_bridge import __version__, authoring, cli, mcp_server
 
 ROOT = Path(__file__).resolve().parents[1]
-GUIAS = ("README.md", "docs/PARCHES.md")
+GUIAS = ("README.md", "docs/PARCHES.md", "docs/CONTROL_IA.md", "docs/PRUEBAS.md")
 
 
 def bloques(texto, lenguaje):
@@ -41,17 +42,39 @@ class Documentacion(unittest.TestCase):
         for plan in planes:
             authoring.compile_plan(plan)
         ejemplos = [json.loads(e) for e in re.findall(r'`(\{"(?:action|path)".*?\})` \|', texto)]
-        self.assertEqual(
-            {e.get("action", "set") for e in ejemplos}, {"set", "flags", "add", "remove", "copy"}
-        )
+        self.assertEqual({e.get("action", "set") for e in ejemplos}, set(authoring.ACTIONS))
         registro = {"record": "Skyrim.esm:012EB7", "edits": ejemplos}
         authoring.compile_plan({"name": "Prueba", "records": [registro]})
+
+    def test_ejemplos_del_cliente_usando_herramientas_y_argumentos_disponibles(self):
+        ejemplos = bloques(self.textos["docs/CONTROL_IA.md"], "json")
+        self.assertGreaterEqual(len(ejemplos), 10)
+        for contenido in ejemplos:
+            llamada = json.loads(contenido)
+            nombre = llamada["name"]
+            with self.subTest(tool=nombre):
+                self.assertEqual(set(llamada), {"name", "arguments"})
+                self.assertIn(nombre, {h["name"] for h in mcp_server.TOOLS})
+                mcp_server._check_args(nombre, llamada["arguments"])
+
+    def test_las_quince_regresiones_documentadas_tienen_una_prueba_ejecutable(self):
+        casos = re.findall(
+            r"^\| (\d\d) \|[^|]+\| `(test_\w+)\.(\w+)\.(test_\w+)` \|$",
+            self.textos["docs/PRUEBAS.md"],
+            re.M,
+        )
+        self.assertEqual([int(c[0]) for c in casos], list(range(1, 16)))
+        for numero, modulo, clase, prueba in casos:
+            with self.subTest(caso=numero):
+                grupo = getattr(importlib.import_module("tests." + modulo), clase)
+                self.assertTrue(issubclass(grupo, unittest.TestCase))
+                self.assertIn(prueba, unittest.defaultTestLoader.getTestCaseNames(grupo))
 
     def test_la_guia_nombra_la_version_y_todas_las_herramientas(self):
         texto = self.textos["README.md"]
         self.assertIn(f"# xEdit Bridge {__version__}", texto)
         tabla = re.findall(r"^\| `(xedit_\w+)` \|", texto, re.M)
-        tools = [*mcp_server.TOOLS, *mcp_server.WRITE_TOOLS]
+        tools = [*mcp_server.TOOLS, *mcp_server.WRITE_TOOLS, mcp_server.REFRESH_TOOL]
         self.assertEqual(sorted(tabla), sorted(t["name"] for t in tools))
 
 

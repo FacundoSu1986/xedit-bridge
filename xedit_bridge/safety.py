@@ -54,7 +54,8 @@ def clean_text(text: str, max_chars: int | None = None) -> str:
 class Sanitizer:
     """Presupuesto de texto compartido por todas las partes de una respuesta."""
 
-    def __init__(self, max_chars: int | None, total_chars: int | None):
+    def __init__(self, max_chars: int | None, total_chars: int | None, *, full_keys: bool = False):
+        self.full_keys = full_keys
         self.max_chars = max_chars
         self.remaining = total_chars
         self.truncated = False
@@ -70,13 +71,13 @@ class Sanitizer:
         out: dict[str, Any] = {}
         serial = 1
         for key, value in obj.items():
-            base = self._bounded(str(key), KEY_MAX_CHARS)
+            base = self._bounded(str(key), None if self.full_keys else KEY_MAX_CHARS)
             name = base
             # Reservar las claves literales para que un control eliminado no tape un dato.
             while name in out or (name != key and name in obj):
                 serial += 1
                 suffix = f"#{serial}"
-                name = base[: KEY_MAX_CHARS - len(suffix)] + suffix
+                name = (base if self.full_keys else base[: KEY_MAX_CHARS - len(suffix)]) + suffix
             if self.remaining is not None:
                 if len(name) > self.remaining:
                     self.truncated = True
@@ -114,3 +115,8 @@ def sanitize(
 ) -> Any:
     """Copia segura con límite por valor de texto y presupuesto total que incluye claves."""
     return Sanitizer(max_chars, total_chars).sanitize(obj)
+
+
+def complete(obj: Any) -> Any:
+    """Saneamiento sin recorte para JSON local o una entrega por páginas acotadas."""
+    return Sanitizer(None, None, full_keys=True).sanitize(obj)
