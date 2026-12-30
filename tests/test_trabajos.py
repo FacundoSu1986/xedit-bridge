@@ -22,7 +22,6 @@ class TrabajosPersistentes(unittest.TestCase):
         self.server.ops.plugins.return_value = RunResult(
             True, {"plugins": [{"name": "Uno\u202e.esp"}]}
         )
-        self.enterContext(patch.object(mcp_server, "WAIT_SECONDS", 0.1))
 
     def test_se_recupera_el_resultado_saneado_en_otro_proceso(self):
         first = self.server.call("xedit_plugins", {})["structuredContent"]
@@ -80,6 +79,7 @@ class TrabajosPersistentes(unittest.TestCase):
         self.assertEqual(resumen["timings"]["xedit_plugins"]["peak_job_memory_bytes"], 125)
 
     def test_cancelar_en_una_etapa_no_permite_llegar_a_publicar(self):
+        self.enterContext(patch.object(mcp_server, "WAIT_SECONDS", 0))
         arrancado, seguir = threading.Event(), threading.Event()
         self.addCleanup(seguir.set)
         escribir = Mock()
@@ -119,11 +119,13 @@ class TrabajosPersistentes(unittest.TestCase):
         self.assertTrue(self.server.call("xedit_job", {"job_id": "../otra"})["isError"])
 
     def test_no_anuncia_cancelacion_si_la_publicacion_ya_comenzo(self):
-        seguir = threading.Event()
+        self.enterContext(patch.object(mcp_server, "WAIT_SECONDS", 0))
+        publicando, seguir = threading.Event(), threading.Event()
         self.addCleanup(seguir.set)
 
         def preparar(_plan, progress, **opciones):
             progress("publish")
+            publicando.set()
             seguir.wait(10)
             return RunResult(True)
 
@@ -131,6 +133,7 @@ class TrabajosPersistentes(unittest.TestCase):
         inicio = self.server.call("xedit_patch_preview", {"name": "A", "records": []})[
             "structuredContent"
         ]
+        self.assertTrue(publicando.wait(2))
         trabajo = {"job_id": inicio["job_id"]}
         result = self.server.call("xedit_cancel_job", trabajo)["structuredContent"]
         self.assertFalse(result["ok"])
