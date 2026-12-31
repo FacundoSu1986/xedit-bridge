@@ -123,6 +123,8 @@ El contador de SSEEdit cuenta registros distintos. Si faltan detalles de un regi
 
 Para automatizar una aprobación, comprobá `ok`, `data.check_complete`, `data.clean` y `data.prospective_integrity == "PASS"`. Un registro puede generar varios hallazgos.
 
+Si el chequeo falla antes de abrir SSEEdit (por ejemplo, porque el plugin no está admitido), `ok` es falso y `errors` trae el motivo. En ese caso `data` (`untrusted_data` por MCP) no queda vacío: puede traer solo `"clean": false` y `"check_complete": false`. Esos valores indican que no hubo auditoría, no que el plugin tenga errores. Mostrá el motivo de `errors` y no exijas los demás campos del informe.
+
 ## Inspeccionar registros
 
 ```powershell
